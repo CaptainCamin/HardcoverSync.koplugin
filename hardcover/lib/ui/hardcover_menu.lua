@@ -971,7 +971,7 @@ function HardcoverMenu:linkAllBooks()
       local text = BulkLink.guessSummary(guess_scan)
       if details then text = text .. "\n\n" .. DetailsSync.summary(details) end
       if #guess_scan.linked == 0 then
-        StatusDialogs.report(text)
+        self:reportLinking(text)
         return
       end
       StatusDialogs.confirm {
@@ -1016,8 +1016,12 @@ function HardcoverMenu:linkAllBooks()
       saveShelves(scan)
       local text = BulkLink.summary(scan)
       if details then text = text .. "\n\n" .. DetailsSync.summary(details) end
-      if scan.cancelled or #scan.unmatched == 0 then
+      if scan.cancelled then
         StatusDialogs.report(text)
+        return
+      end
+      if #scan.unmatched == 0 then
+        self:reportLinking(text)
         return
       end
       StatusDialogs.confirm {
@@ -1052,6 +1056,134 @@ function HardcoverMenu:linkAllBooks()
         on_finish = function() finish() end,
       })
     end,
+  }
+end
+
+-- Settings > Linking > Import reading history from KOReader: KOReader's reading statistics for
+-- the linked books, as progress entries on Hardcover, one for each day read, then each book's
+-- current page or its finish (hardcover/lib/stats_import.lua). Runs like linkAllBooks: paced,
+-- with a progress bar, and it can be stopped and started again.
+function HardcoverMenu:importReadingHistory()
+  local KoreaderStats = require("hardcover/lib/koreader_stats")
+  local Plan = require("hardcover/lib/stats_import_plan")
+  local StatsImport = require("hardcover/lib/stats_import")
+  local DocSettings = require("docsettings")
+
+  self.settings:updateSetting(SETTING.STATS_IMPORT_OFFERED, true)
+  if not Network.connected() then
+    StatusDialogs.info(_("Connect to the internet to import your reading history."), 3)
+    return
+  end
+  local stats = KoreaderStats.open()
+  local stats_books = stats and stats:books()
+  if not stats_books or next(stats_books) == nil then
+    if stats then stats:close() end
+    StatusDialogs.info(_("KOReader has no reading statistics yet."), 3)
+    return
+  end
+
+  local books, unlinked = StatsImport.match(self.settings:readSetting(SETTING.BOOKS) or {}, stats_books,
+    function(file)
+      if not DocSettings:hasSidecarFile(file) then return nil end
+      local doc_settings = DocSettings:open(file)
+      local summary = doc_settings:readSetting("summary")
+      return { md5 = doc_settings:readSetting("partial_md5_checksum"),
+        summary = type(summary) == "table" and summary.status or nil }
+    end)
+  local not_linked = unlinked == 1 and _("1 book in KOReader's statistics is not linked to Hardcover and is left out.")
+    or unlinked > 1 and T(_("%1 books in KOReader's statistics are not linked to Hardcover and are left out."), tostring(unlinked))
+  if #books == 0 then
+    stats:close()
+    StatusDialogs.report(_("No linked books with reading statistics") .. (not_linked and ("\n" .. not_linked) or ""))
+    return
+  end
+
+  local privacy
+  local scan = StatsImport.new(books, {
+    visits = function(ids) return stats:visits(ids) end,
+    fetch = function(book_id) return Api:getImportState(book_id, User:getId()) end,
+    privacy = function()
+      if not privacy then
+        local me = Api:me()
+        privacy = me and tonumber(me.account_privacy_setting_id) or 1
+      end
+      return privacy
+    end,
+    add = function(book) return Api:updateUserBook(book.book_id, 2, nil, book.edition_id, nil, true) end,
+    status = function(user_book) return Api:updateUserBookStatus(user_book.id, 2, user_book.privacy_setting_id) end,
+    add_read = function(user_book, date) return Api:addRead(user_book.id, { started_at = date }) end,
+    start = function(read, date) return Api:updateRead(read.id, { started_at = date }) end,
+    history = function(book, edition_id, privacy_setting_id, rows)
+      return Api:addProgressEntries(book.book_id, edition_id, privacy_setting_id, rows)
+    end,
+    page = function(read, edition_id, pages, at)
+      return Api:updatePage(read.id, edition_id, pages, nil, os.date("!%Y-%m-%dT%H:%M:%SZ", at))
+    end,
+    finish = function(read, date) return Api:updateRead(read.id, { finished_at = date, finished_at_precision = 1 }) end,
+    cutoff = function(book_id)
+      return (self.settings:readSetting(SETTING.STATS_IMPORT_CUTOFFS) or {})[tostring(book_id)]
+    end,
+    save_cutoff = function(book_id, day)
+      local cutoffs = self.settings:readSetting(SETTING.STATS_IMPORT_CUTOFFS) or {}
+      cutoffs[tostring(book_id)] = day
+      self.settings:updateSetting(SETTING.STATS_IMPORT_CUTOFFS, cutoffs)
+    end,
+  }, { granularity = "day", today = os.date("%Y-%m-%d"), tz = Plan.deviceOffset })
+
+  local text = _("Adds a progress entry to Hardcover for each day you read, then each book's current page, or its finish date if KOReader has it as finished. A book's history stops where its entries on Hardcover begin, so nothing already there is changed. This can take a few minutes and can be stopped.")
+  if not_linked then text = text .. "\n\n" .. not_linked end
+  StatusDialogs.confirm {
+    title = #books == 1 and _("Import the reading history of 1 book?")
+      or T(_("Import the reading history of %1 books?"), tostring(#books)),
+    text = text,
+    ok_text = _("Import"),
+    cancel_callback = function() stats:close() end,
+    ok_callback = function()
+      self:runScan(scan, {
+        heading = _("Importing reading history..."),
+        step = StatsImport.step,
+        done = StatsImport.done,
+        rate = StatsImport.RATE,
+        progress = function(running)
+          return T(_("%1 of %2 books"), tostring(StatsImport.position(running)), tostring(StatsImport.total(running)))
+        end,
+        fraction = function(running)
+          local total = StatsImport.total(running)
+          return total > 0 and StatsImport.position(running) / total or 0
+        end,
+        on_finish = function(finished)
+          stats:close()
+          local dm = self.dialog_manager
+          if #finished.imported > 0 and dm and dm.downloadShelf then
+            for _index, status_id in ipairs(require("hardcover/lib/home").statusIds()) do
+              dm:downloadShelf(status_id, { check = true })
+            end
+          end
+          StatusDialogs.report(StatsImport.summary(finished, _, T))
+        end,
+      })
+    end,
+  }
+end
+
+-- The end of "Link all books": its report, and once, when KOReader has reading statistics, the
+-- offer to import the linked books' reading history.
+function HardcoverMenu:reportLinking(text)
+  local lfs = require("libs/libkoreader-lfs")
+  local path = require("hardcover/lib/koreader_stats").path()
+  if self.settings:readSetting(SETTING.STATS_IMPORT_OFFERED) or lfs.attributes(path, "mode") ~= "file" then
+    StatusDialogs.report(text)
+    return
+  end
+  self.settings:updateSetting(SETTING.STATS_IMPORT_OFFERED, true)
+  local title, rest = tostring(text):match("^([^\n]*)\n*(.*)$")
+  StatusDialogs.confirm {
+    title = title,
+    text = (rest ~= "" and (rest .. "\n\n") or "")
+      .. _("KOReader has reading statistics for your books. Import their reading history to Hardcover now? You can also do this later in Settings > Linking."),
+    ok_text = _("Import"),
+    cancel_text = _("Not now"),
+    ok_callback = function() self:importReadingHistory() end,
   }
 end
 
@@ -2067,6 +2199,15 @@ function HardcoverMenu:getSettingsSubMenuItems()
       callback = function(menu_instance)
         closeMenu(menu_instance)
         self:linkAllBooks()
+      end,
+    },
+    {
+      section = SECTION.LINKING,
+      text = _("Import reading history from KOReader"),
+      help = _("Adds the reading history in KOReader's statistics to Hardcover for your linked books: a progress entry for each day you read, then the current page, or the finish date for books KOReader has as finished. History stops where a book's entries on Hardcover begin, so it can be run again. Needs a connection; it can be stopped."),
+      callback = function(menu_instance)
+        closeMenu(menu_instance)
+        self:importReadingHistory()
       end,
     },
     {

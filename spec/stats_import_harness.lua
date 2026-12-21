@@ -1,0 +1,401 @@
+-- The statistics import run against a stand-in Hardcover: which books it finds, the requests it
+-- makes, stopping and starting again, failures, and the report.
+--
+-- Run with:  lua spec/stats_import_harness.lua [plugin-root]
+
+local PLUGIN = arg[1] or "."
+package.path = PLUGIN .. "/?.lua;" .. PLUGIN .. "/?/init.lua;" .. package.path
+
+local support = dofile(PLUGIN .. "/spec/support.lua")
+support.preload_koreader_stubs()
+local r = support.reporter()
+local check = r.test
+
+local Plan = require("hardcover/lib/stats_import_plan")
+local StatsImport = require("hardcover/lib/stats_import")
+
+local DAY = 86400
+local TZ = 3600
+local MONDAY = Plan.dayNumber("2026-01-05")
+
+-- Reading up to `page` on day `days` after MONDAY: the ten pages before it, as a reader turns them.
+local function stat(rows, days, page, total)
+  for i = 9, 0, -1 do
+    rows[#rows + 1] = { page = page - i, total_pages = total or 100, duration = 60,
+      start_time = (MONDAY + days) * DAY + 21 * 3600 - TZ }
+  end
+  return rows
+end
+
+local function iso(seconds) return os.date("!%Y-%m-%dT%H:%M:%S+00:00", seconds) end
+local function seconds(text)
+  local y, mo, d, h, mi, s = text:match("^(%d+)%-(%d+)%-(%d+)T(%d+):(%d+):(%d+)")
+  return Plan.dayNumber(string.format("%s-%s-%s", y, mo, d)) * DAY + h * 3600 + mi * 60 + s
+end
+
+-- A stand-in for Hardcover. It keeps one progress entry per read per day of the account's time
+-- zone (UTC+10 here) and overwrites it on a second insert, as Hardcover does.
+local ACCOUNT_TZ = 10 * 3600
+local function hardcover()
+  local hc = { records = {}, entries = {}, requests = 0, fail_fetch = 0, fail_writes = 0, imported = {}, next_id = 100 }
+  local function nextId()
+    hc.next_id = hc.next_id + 1
+    return hc.next_id
+  end
+  local function entry(book_id, at, values)
+    hc.entries[book_id] = hc.entries[book_id] or {}
+    local day = math.floor((at + ACCOUNT_TZ) / DAY)
+    for _, existing in ipairs(hc.entries[book_id]) do
+      if math.floor((existing.at + ACCOUNT_TZ) / DAY) == day then
+        -- the same page again (the current page on the day of the last history entry) is harmless
+        if existing.values.pages ~= values.pages or existing.values.completion ~= values.completion then
+          existing.overwritten = true
+        end
+        existing.at, existing.values = at, values
+        return
+      end
+    end
+    table.insert(hc.entries[book_id], { at = at, values = values })
+  end
+  local function record(book_id, status_id)
+    local ub = { id = nextId(), book_id = book_id, status_id = status_id, privacy_setting_id = 3,
+      edition_id = 7, user_book_reads = {} }
+    hc.records[book_id] = ub
+    return ub
+  end
+  local function read(ub, started_at, page)
+    local rd = { id = nextId(), started_at = started_at, progress_pages = page, edition_id = 7,
+      edition = { pages = 200 } }
+    table.insert(ub.user_book_reads, rd)
+    return rd
+  end
+  local function write()
+    hc.requests = hc.requests + 1
+    if hc.fail_writes > 0 then
+      hc.fail_writes = hc.fail_writes - 1
+      return false
+    end
+    return true
+  end
+  hc.record, hc.read = record, read
+
+  hc.deps = {
+    visits = function(ids)
+      local rows = {}
+      for _, id in ipairs(ids) do
+        for _, row in ipairs(hc.visits[id] or {}) do rows[#rows + 1] = row end
+      end
+      return rows
+    end,
+    fetch = function(book_id)
+      hc.requests = hc.requests + 1
+      if hc.fail_fetch > 0 then
+        hc.fail_fetch = hc.fail_fetch - 1
+        return nil
+      end
+      local progress = {}
+      for _, e in ipairs(hc.entries[book_id] or {}) do progress[#progress + 1] = iso(e.at) end
+      return { user_book = hc.records[book_id] or false, progress = progress }
+    end,
+    privacy = function() return 1 end,
+    add = function(book)
+      if not write() then return nil end
+      hc.imported[book.book_id] = true
+      read(record(book.book_id, 2), "2026-12-20", nil) -- Hardcover starts the read today
+      return true
+    end,
+    status = function(ub)
+      if not write() then return nil end
+      ub.status_id = 2
+      return true
+    end,
+    add_read = function(ub, date)
+      if not write() then return nil end
+      read(ub, date, nil)
+      return true
+    end,
+    start = function(rd, date)
+      if not write() then return nil end
+      rd.started_at = date
+      return true
+    end,
+    history = function(book, _edition_id, privacy, rows)
+      if not write() then return nil end
+      hc.history_requests = (hc.history_requests or 0) + 1
+      hc.privacy = privacy
+      for _, row in ipairs(rows) do entry(book.book_id, row.action_at, row) end
+      return #rows
+    end,
+    page = function(rd, _edition_id, pages, action_at)
+      if not write() then return nil end
+      rd.progress_pages = pages
+      for _, ub in pairs(hc.records) do
+        for _, candidate in ipairs(ub.user_book_reads) do
+          if candidate == rd then entry(ub.book_id, action_at, { pages = pages }) end
+        end
+      end
+      return true
+    end,
+    finish = function(rd, date)
+      if not write() then return nil end
+      rd.finished_at = date
+      for _, ub in pairs(hc.records) do
+        for _, candidate in ipairs(ub.user_book_reads) do
+          if candidate == rd then
+            ub.status_id = 3
+            -- the completion entry, at the end of the finish day in the account's time zone
+            entry(ub.book_id, (Plan.dayNumber(date) + 1) * DAY - ACCOUNT_TZ - 1, { completion = true })
+          end
+        end
+      end
+      return true
+    end,
+    cutoff = function(book_id) return hc.cutoffs[book_id] end,
+    save_cutoff = function(book_id, day)
+      hc.saves = (hc.saves or 0) + 1
+      hc.cutoffs[book_id] = day
+    end,
+  }
+  hc.cutoffs = {}
+  hc.visits = {}
+  return hc
+end
+
+local OPTIONS = { granularity = "week", today = "2026-12-20", tz = TZ }
+
+local function run(scan, limit)
+  local steps = 0
+  while not StatsImport.done(scan) do
+    StatsImport.step(scan)
+    steps = steps + 1
+    if limit and steps >= limit then break end
+    assert(steps < 1000, "the import does not end")
+  end
+  return scan
+end
+
+local function book(book_id, ids, extra)
+  local b = { book_id = book_id, edition_id = 7, pages = 200, title = "Book " .. book_id, ids = ids or { book_id } }
+  for k, v in pairs(extra or {}) do b[k] = v end
+  return b
+end
+
+local function identity(text) return text end
+local function template(text, ...)
+  local args = { ... }
+  return (text:gsub("%%(%d)", function(n) return tostring(args[tonumber(n)]) end))
+end
+
+print("\n== which books ==")
+
+check("linked books are found by their KOReader checksum; two files of one book are read together", function()
+  local files = {
+    ["/books/a.epub"] = { book_id = 1, edition_id = 11, pages = 300, title = "A" },
+    ["/books/a (2).epub"] = { book_id = 1, edition_id = 11, pages = 300, title = "A" },
+    ["/books/b.epub"] = { book_id = 2, title = "B" },
+    ["/books/never-opened.epub"] = { book_id = 3, title = "C" },
+    ["/books/no-stats.epub"] = { book_id = 4, title = "D" },
+  }
+  local sidecars = {
+    ["/books/a.epub"] = { md5 = "aaa" }, ["/books/a (2).epub"] = { md5 = "aa2", summary = "complete" },
+    ["/books/b.epub"] = { md5 = "bbb", summary = "abandoned" }, ["/books/no-stats.epub"] = { md5 = "zzz" },
+  }
+  local stats = { aaa = { ids = { 10 } }, aa2 = { ids = { 12, 13 } }, bbb = { ids = { 20 } }, article = { ids = { 30 } },
+    other = { ids = { 31 } } }
+  local books, unlinked = StatsImport.match(files, stats, function(file) return sidecars[file] end)
+  assert(#books == 2, #books .. " books")
+  local a = books[1].book_id == 1 and books[1] or books[2]
+  -- 13: the second record of a file whose title was edited in KOReader
+  assert(#a.ids == 3 and a.summary == "complete" and a.pages == 300 and a.edition_id == 11)
+  local b = a == books[1] and books[2] or books[1]
+  assert(b.summary == "abandoned" and b.pages == nil)
+  assert(unlinked == 2, unlinked .. " unlinked")
+end)
+
+check("a file that is not linked is left out, even with statistics", function()
+  local books, unlinked = StatsImport.match({ ["/x.epub"] = { title = "no book id" } }, { m = { ids = { 1 } } },
+    function() return { md5 = "m" } end)
+  assert(#books == 0 and unlinked == 1)
+end)
+
+print("\n== importing ==")
+
+check("a book not in the library: added (no feed post), started, history, then the page", function()
+  local hc = hardcover()
+  hc.visits[1] = stat(stat(stat({}, 0, 20), 7, 60), 14, 100)
+  local scan = run(StatsImport.new({ book(1) }, hc.deps, OPTIONS))
+  assert(#scan.imported == 1, #scan.imported .. " imported")
+  assert(hc.imported[1], "added as imported")
+  local rd = hc.records[1].user_book_reads[1]
+  assert(rd.started_at == "2026-01-05", rd.started_at)
+  assert(rd.progress_pages == 200 - 1 or rd.progress_pages == 199, tostring(rd.progress_pages))
+  assert(hc.history_requests == 1 and hc.privacy == 3)
+  -- three weeks of history; the page goes on the last one's day (same page, so no harm)
+  assert(#hc.entries[1] == 3 and hc.entries[1][3].values.pages == 199, #hc.entries[1] .. " entries")
+end)
+
+check("finished in KOReader: history, then the finish, and the finish entry is not overwritten", function()
+  local hc = hardcover()
+  hc.visits[1] = stat(stat(stat({}, 0, 20), 7, 60), 8, 100)
+  local scan = run(StatsImport.new({ book(1, nil, { summary = "complete" }) }, hc.deps, OPTIONS))
+  assert(#scan.imported == 1)
+  local ub = hc.records[1]
+  assert(ub.status_id == 3 and ub.user_book_reads[1].finished_at == "2026-01-13")
+  -- the finish takes the place of a history entry on its day, as on Hardcover; the finish stays
+  local last = hc.entries[1][#hc.entries[1]]
+  assert(last.values.completion, "the finish entry was overwritten")
+end)
+
+check("Want to Read with no open read: moved to Currently Reading and a read started", function()
+  local hc = hardcover()
+  hc.record(1, 1)
+  hc.visits[1] = stat(stat({}, 0, 20), 7, 60)
+  local scan = run(StatsImport.new({ book(1) }, hc.deps, OPTIONS))
+  assert(#scan.imported == 1)
+  local ub = hc.records[1]
+  assert(ub.status_id == 2 and #ub.user_book_reads == 1 and ub.user_book_reads[1].started_at == "2026-01-05")
+end)
+
+check("over 50 history entries go in several requests", function()
+  local hc = hardcover()
+  local rows = {}
+  for d = 0, 119 do stat(rows, d, 10 + d, 200) end
+  hc.visits[1] = rows
+  local scan = run(StatsImport.new({ book(1) }, hc.deps, { granularity = "day", today = "2026-12-20", tz = TZ }))
+  assert(#scan.imported == 1)
+  assert(hc.history_requests == 3, hc.history_requests .. " history requests")
+  assert(#hc.entries[1] == 120, #hc.entries[1] .. " entries") -- the page lands on the last day's entry
+end)
+
+check("the cutoff is stored once, on the first plan", function()
+  local hc = hardcover()
+  hc.visits[1] = stat(stat({}, 0, 20), 7, 60)
+  run(StatsImport.new({ book(1) }, hc.deps, OPTIONS))
+  assert(hc.saves == 1 and hc.cutoffs[1] == "2026-12-20", tostring(hc.cutoffs[1]))
+end)
+
+check("stopped half way and started again: the same result, nothing sent twice", function()
+  local function fresh()
+    local hc = hardcover()
+    local rows = {}
+    for d = 0, 119 do stat(rows, d, 10 + d, 200) end
+    hc.visits[1] = rows
+    hc.visits[2] = stat(stat({}, 0, 20), 7, 60)
+    return hc
+  end
+  local options = { granularity = "day", today = "2026-12-20", tz = TZ }
+  local whole = fresh()
+  run(StatsImport.new({ book(1), book(2) }, whole.deps, options))
+
+  local parts = fresh()
+  local first = run(StatsImport.new({ book(1), book(2) }, parts.deps, options), 4)
+  first.cancelled = true
+  assert(StatsImport.done(first))
+  local second = run(StatsImport.new({ book(1), book(2) }, parts.deps, options))
+  assert(#second.imported == 2, #second.imported .. " imported")
+  for id = 1, 2 do
+    assert(#parts.entries[id] == #whole.entries[id], "book " .. id .. ": " .. #parts.entries[id] .. " entries")
+    for _, e in ipairs(parts.entries[id]) do assert(not e.overwritten, "an entry was overwritten") end
+  end
+end)
+
+check("run again after it finished: every book is up to date and nothing is sent", function()
+  local hc = hardcover()
+  hc.visits[1] = stat(stat({}, 0, 20), 7, 60)
+  hc.visits[2] = stat(stat({}, 0, 20), 1, 100)
+  local books = function() return { book(1), book(2, nil, { summary = "complete" }) } end
+  run(StatsImport.new(books(), hc.deps, OPTIONS))
+  local before = hc.requests
+  local again = run(StatsImport.new(books(), hc.deps, OPTIONS))
+  assert(#again.imported == 0 and #again.current == 1 and #again.skipped == 1, #again.current .. " current")
+  assert(again.skipped[1].reason == "finished on Hardcover")
+  local text = StatsImport.summary(again, identity, template)
+  assert(text:find("^No new reading history to import\n"), text)
+  assert(hc.requests - before == 2, (hc.requests - before) .. " requests") -- one look at each book
+end)
+
+check("Hardcover not answering: the book is reported and the next one still goes", function()
+  local hc = hardcover()
+  hc.visits[1] = stat({}, 0, 20)
+  hc.visits[2] = stat(stat({}, 0, 20), 7, 60)
+  hc.fail_fetch = 2
+  local scan = run(StatsImport.new({ book(1), book(2) }, hc.deps, OPTIONS))
+  assert(#scan.failed == 1 and scan.failed[1] == "Book 1")
+  assert(#scan.imported == 1 and scan.imported[1] == "Book 2")
+end)
+
+check("one failed write is tried again; two in a row give the book up", function()
+  local hc = hardcover()
+  hc.visits[1] = stat(stat({}, 0, 20), 7, 60)
+  hc.fail_writes = 1
+  local scan = run(StatsImport.new({ book(1) }, hc.deps, OPTIONS))
+  assert(#scan.imported == 1)
+  local hc2 = hardcover()
+  hc2.visits[1] = stat(stat({}, 0, 20), 7, 60)
+  hc2.fail_writes = 2
+  local gave_up = run(StatsImport.new({ book(1) }, hc2.deps, OPTIONS))
+  assert(#gave_up.failed == 1 and #gave_up.imported == 0)
+end)
+
+check("a book with no reading in its statistics is left out with a reason", function()
+  local hc = hardcover()
+  hc.visits[1] = {}
+  local scan = run(StatsImport.new({ book(1) }, hc.deps, OPTIONS))
+  assert(#scan.skipped == 1 and scan.skipped[1].reason == "no reading statistics")
+  assert(hc.requests == 1)
+end)
+
+print("\n== report ==")
+
+check("the report says what was imported, left out and what looks finished", function()
+  local scan = StatsImport.new({}, {}, {})
+  scan.imported = { "A", "B" }
+  scan.current = { "C" }
+  scan.skipped = { { title = "D", reason = "finished on Hardcover" } }
+  scan.looks_finished = { "B" }
+  local text = StatsImport.summary(scan, identity, template)
+  local title = text:match("^[^\n]*")
+  assert(title == "Imported the reading history of 2 books", title)
+  assert(text:find("1 book was already up to date.", 1, true))
+  assert(text:find("Left out D: already read on Hardcover.", 1, true))
+  assert(text:find("look finished", 1, true) and text:find(": B.", 1, true))
+end)
+
+check("nothing new: the report says so instead of counting zero", function()
+  local scan = StatsImport.new({}, {}, {})
+  scan.current = { "A" }
+  local text = StatsImport.summary(scan, identity, template)
+  assert(text:find("^No new reading history to import\n") and text:find("1 book was already up to date.", 1, true), text)
+end)
+
+check("stopped before anything was sent: the report says so", function()
+  local scan = StatsImport.new({}, {}, {})
+  scan.cancelled = true
+  assert(StatsImport.summary(scan, identity, template):find("^Import stopped\n"))
+end)
+
+check("a re-read on Hardcover: the earlier read's finish is passed on, and the re-read stays open", function()
+  local hc = hardcover()
+  local ub = hc.record(1, 2)
+  local old = hc.read(ub, "2026-01-05", 200)
+  old.finished_at = "2026-01-06"
+  hc.read(ub, "2026-12-01", 10)
+  -- the first read to the end, then the re-read to 30%
+  hc.visits[1] = stat(stat(stat(stat({}, 0, 50), 1, 100), 14, 20), 21, 30)
+  local scan = run(StatsImport.new({ book(1, nil, { summary = "complete" }) }, hc.deps, OPTIONS))
+  assert(#scan.imported == 1)
+  local reread = ub.user_book_reads[2]
+  assert(not reread.finished_at and ub.status_id == 2, "the re-read was finished")
+  assert(reread.started_at == "2026-01-19", reread.started_at)
+  assert(reread.progress_pages == 60, tostring(reread.progress_pages))
+end)
+
+check("a stopped import says so", function()
+  local scan = StatsImport.new({}, {}, {})
+  scan.cancelled = true
+  scan.imported = { "A" }
+  local text = StatsImport.summary(scan, identity, template)
+  assert(text:find("^Imported the reading history of 1 book\n") and text:find("Start it again", 1, true))
+end)
+
+r.finish()
