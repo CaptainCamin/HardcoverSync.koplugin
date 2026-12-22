@@ -18,6 +18,8 @@ return {
     local file = "/books/perf-book.epub"
     local ui = emu:stub_ui { file = file, pages = 600, page = 1 }
     local settings = fixtures.real_settings(emu, ui)
+    -- Measure normal reading after the one-time upgrade prompt has been dismissed.
+    settings:updateSetting(require("hardcover/lib/constants/settings").EDITIONS_OFFERED, true)
     fixtures.install({ settings = settings })
     settings:updateBookSetting(file, { sync = true, book_id = 7, edition_id = 9, pages = 300 })
 
