@@ -230,8 +230,8 @@ check("a book not in the library: added (no feed post), started, history, then t
   assert(rd.started_at == "2026-01-05", rd.started_at)
   assert(rd.progress_pages == 200 - 1 or rd.progress_pages == 199, tostring(rd.progress_pages))
   assert(hc.history_requests == 1 and hc.privacy == 3)
-  -- three weeks of history; the page goes on the last one's day (same page, so no harm)
-  assert(#hc.entries[1] == 3 and hc.entries[1][3].values.pages == 199, #hc.entries[1] .. " entries")
+  -- The last day belongs to the page update alone.
+  assert(#hc.entries[1] == 3 and not hc.entries[1][3].overwritten and hc.entries[1][3].values.pages == 199, #hc.entries[1] .. " entries")
 end)
 
 check("finished in KOReader: history, then the finish, and the finish entry is not overwritten", function()
@@ -485,7 +485,7 @@ end)
 
 check("a recovered account lookup passes the verified setting into the insert", function()
   local hc = hardcover()
-  hc.visits[1] = stat({}, 0, 50)
+  hc.visits[1] = stat(stat({}, 0, 20), 7, 50)
   local attempts, add = 0, hc.deps.add
   hc.deps.privacy = function()
     attempts = attempts + 1
@@ -505,7 +505,7 @@ check("missing book privacy never falls back to a public account", function()
   local ub = hc.record(1, 2)
   ub.privacy_setting_id = nil
   hc.read(ub, "2026-01-05", nil)
-  hc.visits[1] = stat({}, 0, 50)
+  hc.visits[1] = stat(stat({}, 0, 20), 7, 50)
   hc.deps.privacy = function() error("unexpected account lookup") end
   local scan = run(StatsImport.new({ book(1) }, hc.deps, OPTIONS))
   assert(not scan.wrote and scan.awaiting_privacy and not hc.entries[1])
@@ -560,6 +560,57 @@ check("an unconfirmed private update cannot send history", function()
   StatsImport.choosePrivacy(scan, "private")
   run(scan)
   assert(#scan.failed == 1 and not hc.entries[1] and #ub.user_book_reads == 0)
+end)
+
+check("guesses must be confirmed before matching statistics", function()
+  local files = { a = { book_id = 1, guessed_book_id = "1" }, b = { book_id = 2 } }
+  local books, missing = StatsImport.match(files, { a = { ids = { 1 } }, b = { ids = { 2 } } },
+    function(file) return { md5 = file } end)
+  assert(#books == 1 and books[1].book_id == 2 and missing == 1)
+end)
+
+check("a successful waiting poll separates network failures", function()
+  local hc = hardcover()
+  local ub = hc.record(1, 2)
+  hc.visits[1] = stat({}, 0, 50)
+  hc.deps.add_read = function() return true end
+  local scan = run(StatsImport.new({ book(1) }, hc.deps, OPTIONS), 1)
+  for _i = 1, 2 do
+    hc.fail_fetch = 1
+    run(scan, 2)
+    assert(not StatsImport.done(scan))
+  end
+  hc.read(ub, "2026-01-05", nil)
+  run(scan)
+  assert(#scan.imported == 1)
+end)
+
+check("a failed page after a confirmed batch reports partial and uncertain changes", function()
+  local hc = hardcover()
+  hc.visits[1] = stat(stat({}, 0, 20), 7, 50)
+  hc.deps.page = function() return nil end
+  local scan = run(StatsImport.new({ book(1) }, hc.deps, OPTIONS))
+  local text = StatsImport.summary(scan, identity, template)
+  assert(hc.history_requests == 1 and text:find("Partly imported: Book 1", 1, true))
+  assert(text:find("Could not confirm changes to Book 1", 1, true))
+  assert(not text:find("Could not import:", 1, true))
+end)
+
+check("no page count is reported before any remote write", function()
+  local hc = hardcover()
+  hc.visits[1] = stat({}, 0, 50)
+  local rd = hc.read(hc.record(1, 2), "2026-01-05", nil)
+  rd.edition.pages = nil
+  local scan = run(StatsImport.new({ book(1) }, hc.deps, OPTIONS))
+  assert(not scan.wrote and StatsImport.summary(scan, identity, template):find("no usable page count"))
+end)
+
+check("a partially acknowledged batch is not reported as a completed import", function()
+  local hc = hardcover()
+  hc.visits[1] = stat(stat(stat({}, 0, 10), 7, 20), 14, 50)
+  hc.deps.history = function() return 1 end
+  local scan = run(StatsImport.new({ book(1) }, hc.deps, OPTIONS))
+  assert(#scan.partial == 1 and #scan.uncertain == 1 and #scan.imported == 0)
 end)
 
 r.finish()

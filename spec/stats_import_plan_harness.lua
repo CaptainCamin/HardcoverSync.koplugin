@@ -91,13 +91,19 @@ local function paris(seconds)
   return (seconds >= from and seconds < to) and 7200 or 3600
 end
 
+-- Exercise backfill alone with the current page already synced.
+local function backfill(overrides)
+  overrides.read = { id = 7, progress_pages = 199 }
+  return base(overrides)
+end
+
 check("with summer time, 23:30 is that day, and history is stamped 20:00 local", function()
   local late = Plan.dayNumber("2026-07-01") * DAY + 21.5 * 3600 -- 23:30 in Paris
   local days = Plan.days({ { page = 5, total_pages = 100, duration = 60, start_time = late } }, paris)
   assert(days[1].day == "2026-07-01", days[1].day)
   local rows = {}
   for page = 1, 10 do rows[#rows + 1] = { page = page, total_pages = 100, duration = 60, start_time = late } end
-  local plan = Plan.forBook(base({ tz = paris, rows = rows }))
+  local plan = Plan.forBook(backfill({ tz = paris, rows = rows }))
   assert(step(plan, "history").rows[1].action_at == Plan.dayNumber("2026-07-01") * DAY + 18 * 3600)
 end)
 
@@ -163,7 +169,7 @@ check("a page counts once most of the ten pages before it were read, even with a
 end)
 
 check("a day with only a jump keeps the position reached before", function()
-  local plan = Plan.forBook(base({ rows = join(run(0, 1, 30), { visit(7, 90) }, run(14, 31, 10)) }))
+  local plan = Plan.forBook(backfill({ rows = join(run(0, 1, 30), { visit(7, 90) }, run(14, 31, 10)) }))
   local rows = step(plan, "history").rows
   assert(#rows == 2 and rows[2].pages == 80, #rows .. " rows, last " .. rows[#rows].pages)
 end)
@@ -224,7 +230,7 @@ end)
 print("\n== history ==")
 
 check("weekly: one entry per week, on its last reading day at 20:00 local", function()
-  local plan = Plan.forBook(base({ rows = { stat(0, 10), stat(2, 20), stat(7, 30), stat(15, 40) } }))
+  local plan = Plan.forBook(backfill({ rows = { stat(0, 10), stat(2, 20), stat(7, 30), stat(15, 40) } }))
   local rows = step(plan, "history").rows
   assert(#rows == 3, #rows .. " rows")
   assert(rows[1].day == "2026-01-07" and rows[2].day == "2026-01-12" and rows[3].day == "2026-01-20")
@@ -232,49 +238,49 @@ check("weekly: one entry per week, on its last reading day at 20:00 local", func
 end)
 
 check("pages are mapped by percentage onto the edition, with the page and percent before", function()
-  local rows = step(Plan.forBook(base({ rows = { stat(0, 10), stat(7, 25) } })), "history").rows
+  local rows = step(Plan.forBook(backfill({ rows = { stat(0, 10), stat(7, 25) } })), "history").rows
   assert(rows[1].pages == 20 and rows[1].pages_was == 0, rows[1].pages .. "/" .. rows[1].pages_was)
   assert(rows[2].pages == 50 and rows[2].pages_was == 20)
   assert(rows[2].progress == 25 and rows[2].progress_was == 10)
 end)
 
 check("a backwards jump never lowers the page (running max), and no-gain weeks are left out", function()
-  local rows = step(Plan.forBook(base({ rows = { stat(0, 50), stat(7, 5), stat(14, 60) } })), "history").rows
+  local rows = step(Plan.forBook(backfill({ rows = { stat(0, 50), stat(7, 5), stat(14, 60) } })), "history").rows
   assert(#rows == 2, #rows .. " rows")
   assert(rows[2].pages == 120 and rows[2].pages_was == 100)
 end)
 
 check("daily and monthly granularity", function()
   local rows = { stat(0, 10), stat(1, 20), stat(2, 30), stat(40, 40) }
-  assert(#step(Plan.forBook(base({ granularity = "day", rows = rows })), "history").rows == 4)
-  local monthly = step(Plan.forBook(base({ granularity = "month", rows = rows })), "history").rows
+  assert(#step(Plan.forBook(backfill({ granularity = "day", rows = rows })), "history").rows == 4)
+  local monthly = step(Plan.forBook(backfill({ granularity = "month", rows = rows })), "history").rows
   assert(#monthly == 2 and monthly[1].day == "2026-01-07" and monthly[2].day == "2026-02-14")
 end)
 
 check("a months-long gap makes no empty entries", function()
-  local rows = step(Plan.forBook(base({ rows = { stat(0, 10), stat(150, 20) } })), "history").rows
+  local rows = step(Plan.forBook(backfill({ rows = { stat(0, 10), stat(150, 20) } })), "history").rows
   assert(#rows == 2)
 end)
 
 check("only history from `since` on, but the first entry's `was` is the page before `since`", function()
-  local rows = step(Plan.forBook(base({ since = "2026-02-01", rows = { stat(0, 10), stat(40, 30) } })),
+  local rows = step(Plan.forBook(backfill({ since = "2026-02-01", rows = { stat(0, 10), stat(40, 30) } })),
     "history").rows
   assert(#rows == 1 and rows[1].pages == 60 and rows[1].pages_was == 20)
 end)
 
 check("the current period is left out", function()
   local today = Plan.dayString(MONDAY + 15)
-  local rows = step(Plan.forBook(base({ today = today, rows = { stat(0, 10), stat(14, 20) } })), "history").rows
+  local rows = step(Plan.forBook(backfill({ today = today, rows = { stat(0, 10), stat(14, 20) } })), "history").rows
   assert(#rows == 1 and rows[1].day == "2026-01-05")
 end)
 
 check("an open book never gets its last page in history", function()
-  local rows = step(Plan.forBook(base({ rows = { stat(0, 50), stat(7, 100) } })), "history").rows
+  local rows = step(Plan.forBook(backfill({ rows = { stat(0, 50), stat(7, 100) } })), "history").rows
   assert(rows[#rows].pages == 199, rows[#rows].pages)
 end)
 
 check("history stops before the earliest existing Hardcover row (already-synced books)", function()
-  local plan = Plan.forBook(base({
+  local plan = Plan.forBook(backfill({
     rows = { stat(0, 10), stat(7, 20), stat(14, 30) },
     remote_rows = { { action_at = "2026-01-10T09:00:00+00:00" }, { action_at = "2026-03-01T09:00:00+00:00" } },
   }))
@@ -285,7 +291,7 @@ end)
 
 check("a stored cutoff wins over remote rows, so a resumed import keeps going", function()
   -- The import's own first chunk is on Hardcover now; it must not become the cutoff.
-  local plan = Plan.forBook(base({
+  local plan = Plan.forBook(backfill({
     cutoff = "2026-12-20",
     rows = { stat(0, 10), stat(7, 20), stat(14, 30) },
     remote_rows = { { action_at = "2026-01-05T09:00:00+00:00" } },
@@ -295,7 +301,7 @@ check("a stored cutoff wins over remote rows, so a resumed import keeps going", 
 end)
 
 check("a period whose day already has a Hardcover row is not sent again", function()
-  local plan = Plan.forBook(base({
+  local plan = Plan.forBook(backfill({
     cutoff = "2026-12-20",
     rows = { stat(0, 10), stat(7, 20) },
     remote_rows = { { action_at = "2026-01-05T09:00:00+00:00" } },
@@ -308,7 +314,7 @@ check("no history within a day of a Hardcover row, whatever the account's time z
   -- it on a second insert. Here the reader is in Paris and the account is on UTC+10: the finish
   -- row closes 6 January there (13:59Z), which is also the morning of 7 January in Sydney, where
   -- Paris's 5 January evening (19:00Z) falls too.
-  local plan = Plan.forBook(base({
+  local plan = Plan.forBook(backfill({
     tz = paris, granularity = "day", cutoff = "2026-12-20",
     rows = { stat(0, 10), stat(1, 20), stat(2, 30) },
     remote_rows = { { action_at = "2026-01-06T13:59:59.999999+00:00" } },
@@ -330,10 +336,10 @@ check("a resumed import keeps the day after its last row when the clocks went fo
     end
   end
   local input = { tz = paris, granularity = "day", cutoff = "2026-12-20", rows = rows }
-  local first = step(Plan.forBook(base(input)), "history").rows
+  local first = step(Plan.forBook(backfill(input)), "history").rows
   assert(#first == 2, #first .. " rows")
   input.remote_rows = { { action_at = os.date("!%Y-%m-%dT%H:%M:%S+00:00", first[1].action_at) } }
-  local again = step(Plan.forBook(base(input)), "history").rows
+  local again = step(Plan.forBook(backfill(input)), "history").rows
   assert(#again == 1 and again[1].day == "2026-03-29", #again .. " rows")
 end)
 
@@ -345,7 +351,7 @@ check("an account ahead of the device: an entry less than a day away is never ov
   for i = 9, 0, -1 do
     rows[#rows + 1] = { page = 20 - i, total_pages = 100, duration = 60, start_time = dec11 * DAY + 20 * 3600 }
   end
-  local plan = Plan.forBook(base({ tz = -4 * 3600, granularity = "day", cutoff = "2026-12-20", today = "2026-12-20",
+  local plan = Plan.forBook(backfill({ tz = -4 * 3600, granularity = "day", cutoff = "2026-12-20", today = "2026-12-20",
     rows = rows, remote_rows = { { action_at = "2026-12-12T23:30:00+00:00" } } }))
   assert(step(plan, "history") == nil, "a row was sent next to the existing entry")
 end)
@@ -370,14 +376,13 @@ check("a re-read: only reading after the last finished read counts, and an old f
   assert(step(plan, "start").date == "2026-12-08", step(plan, "start").date)
   assert(step(plan, "page").pages == 40, step(plan, "page").pages)
   assert(not plan.looks_finished)
-  local rows_sent = step(plan, "history").rows
-  assert(rows_sent[1].day == "2026-12-08", rows_sent[1].day)
+  assert(not step(plan, "history")) -- the page update owns the sole reread day
 end)
 
 check("history is sent in chunks of at most 50", function()
   local rows = {}
   for d = 0, 119 do rows[d + 1] = stat(d, 10 + d, 200) end -- a page further every day
-  local plan = Plan.forBook(base({ granularity = "day", rows = rows }))
+  local plan = Plan.forBook(backfill({ granularity = "day", rows = rows }))
   local chunks = Plan.chunks(step(plan, "history").rows, 50)
   assert(#chunks == 3 and #chunks[1] == 50 and #chunks[3] == 20, #chunks .. " chunks")
 end)
@@ -394,7 +399,7 @@ end)
 check("the current page is stamped like history (20:00 that day), so the day has one entry", function()
   local plan = Plan.forBook(base({ granularity = "day", rows = { stat(0, 10), stat(7, 30) } }))
   local rows = step(plan, "history").rows
-  assert(step(plan, "page").action_at == rows[#rows].action_at)
+  assert(#rows == 1 and step(plan, "page").action_at == rows[1].action_at + 7 * DAY)
 end)
 
 check("read today: the current page keeps the time of the last visit", function()
@@ -435,25 +440,26 @@ check("past 95% without KOReader's status: flagged, finished only when ticked", 
   assert(step(ticked, "finish").date == "2026-01-12")
 end)
 
-check("no page count on Hardcover: history in percent, and no current page", function()
-  local plan = Plan.forBook(base({ pages = false, read = { id = 7, progress_pages = nil },
-    rows = { stat(0, 10), stat(7, 30) } }))
-  local rows = step(plan, "history").rows
-  assert(#rows == 2 and rows[1].pages == nil, #rows .. " rows")
-  assert(rows[1].progress == 10 and rows[2].progress == 30 and rows[2].progress_was == 10)
-  assert(step(plan, "page") == nil)
+check("no usable page count: no percentage-only rows or other mutations", function()
+  for _, pages in ipairs({ false, 0, 1 }) do
+    local plan = Plan.forBook(base({ pages = pages, rows = { stat(0, 10), stat(7, 30) } }))
+    assert(plan.skip == "no page count" and not plan.steps)
+  end
 end)
 
-check("no page count: an open book stops short of 100%, a finished one is finished", function()
-  local open = Plan.forBook(base({ pages = false, rows = { stat(0, 40), stat(7, 100) } }))
-  local rows = step(open, "history").rows
-  assert(rows[#rows].progress == 99.9, tostring(rows[#rows].progress))
-  local done = Plan.forBook(base({ pages = false, summary = "complete", rows = { stat(0, 40), stat(7, 100) } }))
-  assert(step(done, "finish").date == "2026-01-12")
+check("page and finish respect nearby checkpoints, including across midnight", function()
+  for _, kind in ipairs({ "page", "finish" }) do
+    for _, at in ipairs({ "2026-01-12T01:00:00Z", "2026-01-13T02:00:00Z" }) do
+      local plan = Plan.forBook(base({ rows = { stat(0, 10), stat(7, 100) },
+        summary = kind == "finish" and "complete" or nil, remote_rows = { { action_at = at } } }))
+      assert(not step(plan, kind) and plan.collision == kind)
+      assert(#step(plan, "history").rows == 1)
+    end
+  end
 end)
 
 check("without a today, history is not cut off (and nothing breaks)", function()
-  local plan = Plan.forBook(base({ today = false, rows = { stat(0, 10), stat(7, 30) } }))
+  local plan = Plan.forBook(backfill({ today = false, rows = { stat(0, 10), stat(7, 30) } }))
   assert(#step(plan, "history").rows == 2)
 end)
 

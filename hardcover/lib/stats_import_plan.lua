@@ -183,10 +183,9 @@ function Plan.forBook(input)
   local days = Plan.days(input.rows, input.tz, after)
   if #days == 0 then return { skip = "no reading statistics" } end
   if (input.open_reads or 0) > 1 then return { skip = "several open reads: tidy up on Hardcover first" } end
-  -- Without a page count on Hardcover the read cannot hold a position (it shows 0%), so history
-  -- goes in percent and no current page is sent.
+  -- Direct journal inserts retain only page metadata, not percentage-only positions.
   local pages = tonumber(input.pages)
-  if pages and pages < 2 then pages = nil end
+  if not pages or pages < 2 then return { skip = "no page count" } end
 
   -- The running max: a backwards jump (a look at the notes, a re-read of a chapter) never lowers it.
   local best = 0
@@ -260,16 +259,33 @@ function Plan.forBook(input)
       last_of_period[key] = entry
     end
   end
-  -- A position as a page (with a page count) or as a tenth of a percent (without one). An open book
-  -- never reaches the end: the last page would finish the read.
   local function position(fraction)
-    if fraction <= 0 then return 0 end -- nothing counted yet
-    if pages then return math.min(mapPage(fraction, pages), pages - 1) end
-    return math.min(math.floor(fraction * 1000 + 1e-9) / 10, 99.9)
+    if fraction <= 0 then return 0 end
+    return math.min(mapPage(fraction, pages), pages - 1)
   end
-  local function asPercent(value)
-    if pages then return percent(value, pages) end
-    return value
+
+  -- Page and finish mutations also write journal entries. Reserve their slot before
+  -- backfilling so a later fetch never mistakes our own backfill for a collision.
+  local terminal, terminal_at, terminal_day, collision
+  if finished then
+    terminal_day = Plan.dayNumber(finish_day)
+    terminal_at = stamp(terminal_day)
+    terminal = { kind = "finish", date = finish_day }
+  else
+    local page = position(best)
+    local have = read and tonumber(read.progress_pages) or 0
+    if page > have or (input.koreader_wins and page ~= have) then
+      local last = days[#days]
+      terminal_day = last.number
+      terminal_at = last.number == today and last.last or stamp(last.number)
+      terminal = { kind = "page", pages = page, action_at = terminal_at }
+    end
+  end
+  if terminal then
+    collision = nearRemote(terminal_at)
+    for _, seconds in ipairs(remote_times) do
+      if localDay(seconds, tz) == terminal_day then collision = true end
+    end
   end
 
   local history = {}
@@ -279,12 +295,13 @@ function Plan.forBook(input)
     local page = position(entry.best)
     if page > shown then
       local action_at = stamp(entry.number)
-      if entry.number >= since and key ~= current and not nearRemote(action_at) then
+      local reserved = terminal and (entry.number == terminal_day or math.abs(action_at - terminal_at) < DAY)
+      if entry.number >= since and key ~= current and not reserved and not nearRemote(action_at) then
         history[#history + 1] = {
           day = entry.day,
           action_at = action_at,
-          pages = pages and page or nil, pages_was = pages and shown or nil,
-          progress = asPercent(page), progress_was = asPercent(shown),
+          pages = page, pages_was = shown,
+          progress = percent(page, pages), progress_was = percent(shown, pages),
         }
       end
       shown = page
@@ -292,24 +309,11 @@ function Plan.forBook(input)
   end
   if #history > 0 then steps[#steps + 1] = { kind = "history", rows = history } end
 
-  if finished then
-    steps[#steps + 1] = { kind = "finish", date = finish_day }
-  elseif pages then
-    local page = position(best)
-    local have = read and tonumber(read.progress_pages) or 0
-    -- Hardcover ahead is left alone, unless the reader said KOReader is the source of truth.
-    if page > have or (input.koreader_wins and page ~= have) then
-      -- stamped like history (20:00 that day), so its day gets one entry and not two; read today,
-      -- the time of the last visit, as 20:00 may not have come yet
-      local last = days[#days]
-      local at = last.number == today and last.last
-        or stamp(last.number)
-      steps[#steps + 1] = { kind = "page", pages = page, action_at = at }
-    end
-  end
+  if terminal and not collision then steps[#steps + 1] = terminal end
 
   return {
     steps = steps,
+    collision = collision and terminal.kind or nil,
     cutoff = cutoff and Plan.dayString(cutoff) or nil,
     looks_finished = not finished and best >= LOOKS_FINISHED and input.summary ~= "complete",
     furthest = best,

@@ -1119,7 +1119,7 @@ function HardcoverMenu:importReadingHistory()
       -- A nil status omits status_id from the update object.
       return Api:updateUserBookStatus(user_book.id, nil, HARDCOVER.PRIVACY.PRIVATE)
     end,
-    status = function(user_book) return Api:updateUserBookStatus(user_book.id, 2, user_book.privacy_setting_id) end,
+    status = function(user_book) return Api:updateUserBookStatus(user_book.id, 2) end,
     add_read = function(user_book, date) return Api:addRead(user_book.id, { started_at = date }) end,
     start = function(read, date) return Api:updateRead(read.id, { started_at = date }) end,
     history = function(book, edition_id, privacy_setting_id, rows)
@@ -1139,7 +1139,7 @@ function HardcoverMenu:importReadingHistory()
     end,
   }, { user_id = user_id, granularity = "day", today = os.date("%Y-%m-%d"), tz = Plan.deviceOffset })
 
-  local text = _("Adds a progress entry to Hardcover for each day you read, then each book's current page, or its finish date if KOReader has it as finished. A book's history stops where its entries on Hardcover begin, so nothing already there is changed. This can take a few minutes and can be stopped.")
+  local text = _("Only confirmed links with a usable page count are imported. Adds a progress entry to Hardcover for each day you read, then each book's current page, or its finish date if KOReader has it as finished. Existing progress near a reading date can prevent a page or finish update. This can take a few minutes and can be stopped.")
   if not_linked then text = text .. "\n\n" .. not_linked end
   StatusDialogs.confirm {
     title = #books == 1 and _("Import the reading history of 1 book?")
@@ -1188,7 +1188,7 @@ function HardcoverMenu:importReadingHistory()
           if finished.awaiting_privacy and not finished.cancelled then return askPrivacy() end
           stats:close()
           local dm = self.dialog_manager
-          if finished.wrote and dm and dm.downloadShelf then
+          if (finished.wrote or finished.may_have_written) and dm and dm.downloadShelf then
             for _index, status_id in ipairs(require("hardcover/lib/home").statusIds()) do
               dm:downloadShelf(status_id, { check = true })
             end

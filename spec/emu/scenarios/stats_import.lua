@@ -114,9 +114,11 @@ return {
       end
       return #rows
     end
-    Api.updatePage = function(_, read_id, _edition_id, pages)
+    Api.updatePage = function(_, read_id, _edition_id, pages, _seconds, at)
       note("page")
       local rd, ub = readOf(read_id)
+      assert(#entries[ub.book_id] == 1, "the page day was already backfilled")
+      table.insert(entries[ub.book_id], at)
       rd.progress_pages = pages
       return ub
     end
@@ -229,6 +231,22 @@ return {
     emu:expectText("1 book was already up to date.")
     emu:expectText("Left out Book 2: already read on Hardcover.")
     for i = before + 1, #calls do assert(calls[i] == "fetch", "the second run sent " .. calls[i]) end
+    emu:closeAll()
+
+    -- An ordinary shelf change must not send the previously fetched visibility.
+    records[701].status_id = 1
+    Api.updateUserBookStatus = function(_, id, status, privacy)
+      assert(id == records[701].id and status == 2 and privacy == nil)
+      records[701].status_id = status
+      return records[701]
+    end
+    tapRow("Import reading history from KOReader")
+    tapButton("Import")
+    for _i = 1, 300 do
+      emu:pump()
+      if emu:screenText():find("Imported the reading history", 1, true) then break end
+    end
+    assert(records[701].status_id == 2)
     emu:closeAll()
 
     -- A failed privacy lookup pauses before any insert. One choice covers both books.

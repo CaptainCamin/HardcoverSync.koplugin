@@ -41,6 +41,7 @@ function StatsImport.match(files, stats_books, read_sidecar)
   for _, file in ipairs(names) do
     local link = files[file]
     local book_id = type(link) == "table" and tonumber(link.book_id)
+    if book_id and tonumber(link.guessed_book_id) == book_id then book_id = nil end
     local sidecar = book_id and read_sidecar(file)
     local md5 = sidecar and sidecar.md5
     local stats = md5 and stats_books[md5]
@@ -99,6 +100,9 @@ function StatsImport.new(books, deps, options)
     imported = {}, -- books something was sent for
     current = {},  -- books with nothing new to send
     skipped = {},  -- { title, reason }
+    no_writes = {},
+    partial = {},
+    uncertain = {},
     failed = {},   -- titles
     looks_finished = {}, -- titles past 95% that KOReader does not have as finished
     cancelled = false,
@@ -116,6 +120,10 @@ local function isOpen(read)
 end
 
 local function close(scan, book, outcome, reason)
+  if book.uncertain then scan.uncertain[#scan.uncertain + 1] = book.title end
+  if book.touched and (outcome == "failed" or outcome == "skipped") then
+    scan.partial[#scan.partial + 1] = book.title
+  end
   if outcome == "imported" or (outcome == "current" and book.touched) then
     scan.imported[#scan.imported + 1] = book.title
   elseif outcome == "current" then
@@ -124,6 +132,7 @@ local function close(scan, book, outcome, reason)
     scan.skipped[#scan.skipped + 1] = { title = book.title, reason = reason }
   else
     scan.failed[#scan.failed + 1] = book.title
+    if not book.touched and not book.uncertain then scan.no_writes[#scan.no_writes + 1] = book.title end
   end
   if book.looks_finished then scan.looks_finished[#scan.looks_finished + 1] = book.title end
   book.rows = nil -- the visits can be large; the book is done with them
@@ -177,9 +186,11 @@ function StatsImport.step(scan)
   local remote_rows = {}
   for _, at in ipairs(state.progress or {}) do remote_rows[#remote_rows + 1] = { action_at = at } end
   local edition = read and type(read.edition) == "table" and read.edition
-  local pages = edition and tonumber(edition.pages) or book.pages
+  local pages = book.pages
+  if edition then pages = tonumber(edition.pages) end
   -- An insert can take several polls to appear, even if its response was lost.
   if book.waiting and not read then
+    book.errors = 0
     book.waiting = book.waiting + StatsImport.RATE
     if book.waiting >= 30 then close(scan, book, "failed") end
     return true
@@ -187,7 +198,10 @@ function StatsImport.step(scan)
   -- History is written only after a read exists. Persist its cutoff at that point.
   local key = options.user_id and read and read.id
     and table.concat({ options.user_id, book.book_id, read.id, after or "" }, ":")
-  if read then book.waiting = nil end
+  if read and book.waiting then
+    book.waiting = nil
+    if book.uncertain == "start" then book.uncertain = nil end
+  end
   local stored = key and deps.cutoff(key)
 
   local plan = Plan.forBook({
@@ -196,8 +210,7 @@ function StatsImport.step(scan)
     read = read, remote_rows = remote_rows, cutoff = stored, summary = book.summary, after = after,
   })
   if plan.skip then
-    -- after this import's own finish the book is on Read: that is the import done, not a skip
-    close(scan, book, book.touched and "imported" or "skipped", plan.skip)
+    close(scan, book, "skipped", plan.skip)
     return true
   end
   if key and plan.cutoff and not stored then deps.save_cutoff(key, plan.cutoff) end
@@ -205,7 +218,11 @@ function StatsImport.step(scan)
 
   local step = plan.steps[1]
   if not step then
-    close(scan, book, "current")
+    if plan.collision then
+      close(scan, book, "skipped", plan.collision)
+    else
+      close(scan, book, "current")
+    end
     return true
   end
 
@@ -261,8 +278,15 @@ function StatsImport.step(scan)
       ok = deps.add_read(user_book, step.date)
     end
   elseif step.kind == "history" then
-    local written = deps.history(book, edition_id, privacy, Plan.chunks(step.rows, StatsImport.CHUNK)[1])
-    ok = written and written > 0
+    local batch = Plan.chunks(step.rows, StatsImport.CHUNK)[1]
+    local written = deps.history(book, edition_id, privacy, batch)
+    if written and written > 0 and written < #batch then
+      -- Some mutations were acknowledged. The others may still be in flight.
+      scan.wrote, book.touched, book.uncertain = true, true, "history"
+      close(scan, book, "failed")
+      return true
+    end
+    ok = written == #batch
   elseif step.kind == "page" then
     ok = read and deps.page(read, edition_id, step.pages, step.action_at)
   elseif step.kind == "finish" then
@@ -270,11 +294,16 @@ function StatsImport.step(scan)
   end
 
   if not ok then
+    if not (step.kind == "privacy" and book.privacy_updated) then
+      book.uncertain = step.kind
+      scan.may_have_written = true
+    end
     book.errors = (book.errors or 0) + 1
     if book.errors >= MAX_ERRORS then close(scan, book, "failed") end
     return true
   end
   book.errors = 0
+  if book.uncertain == step.kind then book.uncertain = nil end
   scan.wrote = true
   book.touched = true
   -- the page and the finish are always a book's last step
@@ -285,6 +314,7 @@ end
 -- What the plan's skip reasons say on the report.
 local function reasons(_)
   return {
+    ["no page count"] = _("this edition has no usable page count"),
     ["privacy unavailable"] = _("could not verify privacy settings"),
     ["no reading statistics"] = _("no reading recorded"),
     ["abandoned in KOReader"] = _("marked as on hold in KOReader"),
@@ -299,28 +329,44 @@ end
 function StatsImport.summary(scan, _, T)
   local lines = {}
   if #scan.imported == 0 then
-    lines[1] = scan.cancelled and _("Import stopped") or _("No new reading history to import")
+    lines[1] = scan.cancelled and _("Import stopped")
+      or (#scan.partial + #scan.uncertain + #scan.failed > 0 and _("Import incomplete"))
+      or _("No new reading history to import")
   elseif #scan.imported == 1 then
     lines[1] = _("Imported the reading history of 1 book")
   else
     lines[1] = T(_("Imported the reading history of %1 books"), tostring(#scan.imported))
   end
   if scan.cancelled then lines[#lines + 1] = _("Stopped before the end. Start it again to go on.") end
+  for _index, title in ipairs(scan.partial) do
+    lines[#lines + 1] = T(_("Partly imported: %1."), title)
+  end
   local partial = scan.cancelled and scan.books[scan.index]
   if partial and partial.touched then
     lines[#lines + 1] = T(_("Partly imported: %1."), partial.title)
   end
+  local function unconfirmed(title)
+    lines[#lines + 1] = T(_("Could not confirm changes to %1. Check Hardcover before retrying."), title)
+  end
+  for _index, title in ipairs(scan.uncertain) do unconfirmed(title) end
+  if partial and partial.uncertain then unconfirmed(partial.title) end
   if #scan.current == 1 then
     lines[#lines + 1] = _("1 book was already up to date.")
   elseif #scan.current > 1 then
     lines[#lines + 1] = T(_("%1 books were already up to date."), tostring(#scan.current))
   end
-  if #scan.failed > 0 then
-    lines[#lines + 1] = T(_("Could not import: %1. Try again later."), table.concat(scan.failed, ", "))
+  if #scan.no_writes > 0 then
+    lines[#lines + 1] = T(_("Could not import: %1. Try again later."), table.concat(scan.no_writes, ", "))
   end
   local said = reasons(_)
   for _index, skip in ipairs(scan.skipped) do
-    lines[#lines + 1] = T(_("Left out %1: %2."), skip.title, said[skip.reason] or skip.reason)
+    if skip.reason == "page" then
+      lines[#lines + 1] = T(_("Kept existing progress for %1. Current page unchanged."), skip.title)
+    elseif skip.reason == "finish" then
+      lines[#lines + 1] = T(_("Kept existing progress for %1. Finish date unchanged."), skip.title)
+    else
+      lines[#lines + 1] = T(_("Left out %1: %2."), skip.title, said[skip.reason] or skip.reason)
+    end
   end
   if #scan.looks_finished > 0 then
     lines[#lines + 1] = T(_("These look finished but are not marked as finished in KOReader, so they stay on Currently Reading: %1."),
