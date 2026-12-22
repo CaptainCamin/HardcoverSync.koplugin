@@ -659,10 +659,14 @@ function Flows:chooseReadEdition(context, read, on_choose)
   self:buildLoadingSearchDialog(_("Select edition"), function(done)
     if Network.connected() then
       Api:findEditionsAsync(book_id, user_id, true, function(editions, err)
-        if editions and self.read_store then
+        if editions and #editions > 0 and self.read_store then
           self.read_store:putEditions(user_id, book_id, editions)
         end
-        done(editions, err)
+        if (not editions or #editions == 0) and #offline_editions > 0 then
+          done(offline_editions)
+        else
+          done(editions, err)
+        end
       end)
     else
       done(offline_editions, nil)

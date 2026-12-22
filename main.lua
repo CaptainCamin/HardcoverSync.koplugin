@@ -219,6 +219,7 @@ function HardcoverApp:init()
   end
 
   self.cache = Cache:new {
+    read_store = self.read_store,
     settings = self.settings,
     state = self.state,
     sync_queue = self.sync_queue,

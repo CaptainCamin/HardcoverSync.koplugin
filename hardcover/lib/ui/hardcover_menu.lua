@@ -198,14 +198,16 @@ function HardcoverMenu:maybeAskEdition(manual, on_done)
   local function choose(use_cloud)
     UIManager:close(picker)
     Background.run(function()
-      local ok, done, reason = pcall(self.hardcover.resolveEditionMismatch, self.hardcover,
+      local online = Network.connected()
+      local resolve = online and self.hardcover.resolveEditionMismatch or self.hardcover.resolveSavedEdition
+      local ok, done, reason = pcall(resolve, self.hardcover,
         document, book_id, linked_id, cloud_id, read.id, use_cloud)
       close()
       if not ok or not done then
         StatusDialogs.error(reason or _("Could not change edition. Try again from the reader panel."))
       end
       if on_done then on_done() end
-      if ok and done and self.flush_sync then self.flush_sync() end
+      if ok and done and online and self.flush_sync then self.flush_sync() end
     end)
   end
   local function describe(label, format, pages, language)
@@ -516,19 +518,58 @@ function HardcoverMenu:getSubMenuItems(book_view)
         if self:maybeAskEdition(true, function() menu_instance:updateItems() end) then return end
         -- Edit the current read when there is one; otherwise choose an edition for the link.
         local status = self.state and self.state.book_status
-        if status and status.id and Book:currentRead(status.user_book_reads) then
+        local read = status and Book:currentRead(status.user_book_reads)
+        if status and status.id and read and not read.finished_at then
           self.dialog_manager:showLinkedReadHistory { edit_current = true }
         else
           local book_id = self.settings:getLinkedBookId()
           self.dialog_manager:buildLoadingSearchDialog(
             _("Select edition"),
             function(callback)
-              Api:findEditionsAsync(book_id, User:getId(), callback)
+              local user_id = User:getId()
+              local store = self.dialog_manager.read_store
+              local saved = store and store:get(user_id, book_id)
+              local function show(rows, err)
+                if not rows or #rows == 0 then rows = saved and saved.editions end
+                if not rows or #rows == 0 then
+                  callback(nil, err or _("Connect once to download this book’s editions."))
+                  return
+                end
+                local choices = {}
+                for _, row in ipairs(rows) do
+                  if tonumber(row.reading_format_id) ~= 2 then choices[#choices + 1] = row end
+                end
+                callback(choices)
+              end
+              if not Network.connected() then return show() end
+              Api:findEditionsAsync(book_id, user_id, true, function(rows, err)
+                if store and rows and #rows > 0 then store:putEditions(user_id, book_id, rows) end
+                show(rows, err)
+              end)
             end,
             { edition_id = self.settings:getLinkedEditionId() },
             function(edition)
               Background.run(function()
-                if self.settings:getLinkedBookId() == book_id and self.hardcover:linkBook(edition) then
+                if self.settings:getLinkedBookId() ~= book_id then return end
+                if not Network.connected() then
+                  local file = self.ui.document.file
+                  local current = self.state.book_status or {}
+                  if current.id then
+                    local payload = self.cache:queueMeta(file)
+                    payload.status_id = current.status_id
+                    payload.from_status_id = current.status_id
+                    payload.edition_id = edition.edition_id
+                    payload.shelf_edition = true
+                    if not current.status_id or self.sync_queue:hasPending(book_id)
+                      or not self.sync_queue:enqueueStatus(file, payload) then
+                      StatusDialogs.error(_("Sync pending changes before changing edition."))
+                      return
+                    end
+                  end
+                  self.dialog_manager:applyEditionLink(file, edition, edition.edition_id, book_id)
+                  menu_instance:updateItems()
+                  StatusDialogs.info(_("Edition saved on this device."))
+                elseif self.hardcover:linkBook(edition) then
                   menu_instance:updateItems()
                 end
               end)
