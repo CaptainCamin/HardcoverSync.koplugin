@@ -161,7 +161,7 @@ local function hardcover()
   return hc
 end
 
-local OPTIONS = { granularity = "week", today = "2026-12-20", tz = TZ }
+local OPTIONS = { user_id = 42, granularity = "week", today = "2026-12-20", tz = TZ }
 
 local function run(scan, limit)
   local steps = 0
@@ -261,17 +261,18 @@ check("over 50 history entries go in several requests", function()
   local rows = {}
   for d = 0, 119 do stat(rows, d, 10 + d, 200) end
   hc.visits[1] = rows
-  local scan = run(StatsImport.new({ book(1) }, hc.deps, { granularity = "day", today = "2026-12-20", tz = TZ }))
+  local scan = run(StatsImport.new({ book(1) }, hc.deps, { user_id = 42, granularity = "day", today = "2026-12-20", tz = TZ }))
   assert(#scan.imported == 1)
   assert(hc.history_requests == 3, hc.history_requests .. " history requests")
   assert(#hc.entries[1] == 120, #hc.entries[1] .. " entries") -- the page lands on the last day's entry
 end)
 
-check("the cutoff is stored once, on the first plan", function()
+check("the cutoff is stored once, for the account and open read", function()
   local hc = hardcover()
   hc.visits[1] = stat(stat({}, 0, 20), 7, 60)
   run(StatsImport.new({ book(1) }, hc.deps, OPTIONS))
-  assert(hc.saves == 1 and hc.cutoffs[1] == "2026-12-20", tostring(hc.cutoffs[1]))
+  local key = "42:1:" .. hc.records[1].user_book_reads[1].id .. ":"
+  assert(hc.saves == 1 and hc.cutoffs[key] == "2026-12-20")
 end)
 
 check("stopped half way and started again: the same result, nothing sent twice", function()
@@ -283,7 +284,7 @@ check("stopped half way and started again: the same result, nothing sent twice",
     hc.visits[2] = stat(stat({}, 0, 20), 7, 60)
     return hc
   end
-  local options = { granularity = "day", today = "2026-12-20", tz = TZ }
+  local options = { user_id = 42, granularity = "day", today = "2026-12-20", tz = TZ }
   local whole = fresh()
   run(StatsImport.new({ book(1), book(2) }, whole.deps, options))
 
@@ -396,6 +397,75 @@ check("a stopped import says so", function()
   scan.imported = { "A" }
   local text = StatsImport.summary(scan, identity, template)
   assert(text:find("^Imported the reading history of 1 book\n") and text:find("Start it again", 1, true))
+end)
+
+check("shared checksums merge sidecars and keep distinct linked books", function()
+  local files = { a = { book_id = 1 }, b = { book_id = 1 }, c = { book_id = 2 } }
+  local books, missing = StatsImport.match(files, { m = { ids = { 7 } } }, function(file)
+    return { md5 = "m", summary = file == "b" and "complete" or "abandoned" }
+  end)
+  assert(#books == 2 and missing == 0 and #books[1].ids == 1)
+  assert(books[1].summary == "complete" and books[2].summary == "abandoned")
+end)
+
+check("only the preceding ten pages of this read qualify a quick visit", function()
+  local rows = {}
+  local function visit(page, day)
+    table.insert(rows, { page = page, total_pages = 100, duration = 30, start_time = (MONDAY + day) * DAY + page })
+  end
+  for page = 90, 100 do visit(page, 0) end
+  for page = 96, 100 do visit(page, 1) end
+  assert(Plan.days(rows, TZ, MONDAY)[1].fraction == 0)
+  visit(90, 1)
+  assert(Plan.days(rows, TZ, MONDAY)[1].fraction == 1)
+end)
+
+check("a delayed read insert is sent once, even when the response is lost", function()
+  local hc = hardcover()
+  local ub = hc.record(1, 2)
+  hc.visits[1] = stat({}, 0, 50)
+  local calls = 0
+  hc.deps.add_read = function() calls = calls + 1 end
+  local scan = run(StatsImport.new({ book(1) }, hc.deps, OPTIONS), 5)
+  assert(calls == 1 and not StatsImport.done(scan))
+  hc.read(ub, "2026-01-05", nil)
+  run(scan)
+  assert(calls == 1 and #scan.imported == 1)
+end)
+
+check("an invisible insert times out without another insert", function()
+  local hc = hardcover()
+  hc.record(1, 2)
+  hc.visits[1] = stat({}, 0, 50)
+  local calls = 0
+  hc.deps.add_read = function() calls = calls + 1; return true end
+  local scan = run(StatsImport.new({ book(1) }, hc.deps, OPTIONS))
+  assert(calls == 1 and #scan.failed == 1 and scan.wrote)
+end)
+
+check("a failed second statistics query retries the whole book without writing", function()
+  local hc = hardcover()
+  local calls = 0
+  local db = require("hardcover/lib/koreader_stats").open("mock", {
+    open = function() return { prepare = function()
+      calls = calls + 1
+      if calls % 2 == 0 then error("unreadable") end
+      local row = { 50, 100, MONDAY * DAY, 120 }
+      return { bind = function() end, _ncol = function() return 4 end, close = function() end,
+        step = function() local result = row; row = nil; return result end }
+    end } end,
+  })
+  hc.deps.visits = function(ids) return db:visits(ids) end
+  local scan = run(StatsImport.new({ book(1, { 1, 2 }) }, hc.deps, OPTIONS))
+  assert(calls == 4 and #scan.failed == 1 and not scan.wrote)
+end)
+
+check("stopping after the first write identifies the partial book", function()
+  local hc = hardcover()
+  hc.visits[1] = stat({}, 0, 50)
+  local scan = run(StatsImport.new({ book(1) }, hc.deps, OPTIONS), 1)
+  scan.cancelled = true
+  assert(scan.wrote and StatsImport.summary(scan, identity, template):find("Partly imported: Book 1", 1, true))
 end)
 
 r.finish()

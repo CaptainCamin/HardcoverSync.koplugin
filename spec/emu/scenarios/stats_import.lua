@@ -56,7 +56,8 @@ return {
     conn:exec("CREATE TABLE book (id integer PRIMARY KEY autoincrement, title text, authors text, notes integer, last_open integer, highlights integer, pages integer, series text, language text, md5 text, total_read_time integer, total_read_pages integer)")
     conn:exec("CREATE TABLE page_stat_data (id_book integer, page integer NOT NULL DEFAULT 0, start_time integer NOT NULL DEFAULT 0, duration integer NOT NULL DEFAULT 0, total_pages integer NOT NULL DEFAULT 0, UNIQUE (id_book, page, start_time))")
     conn:exec("INSERT INTO book (id, title, md5, pages) VALUES (1, 'Read Half', 'md5-1', 100), (2, 'Finished', 'md5-2', 100), (3, 'An article', 'md5-3', 4)")
-    local start = os.time() - 40 * DAY
+    local date = os.date("*t", os.time() - 40 * DAY)
+    local start = os.time { year = date.year, month = date.month, day = date.day, hour = 12 }
     local insert = conn:prepare("INSERT INTO page_stat_data (id_book, page, start_time, duration, total_pages) VALUES (?, ?, ?, ?, ?)")
     -- book 1: up to page 20, a week later up to 50; book 2: 30, then to the end two days later
     local function read(id, day, from, to)

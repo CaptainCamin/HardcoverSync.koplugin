@@ -970,6 +970,7 @@ function HardcoverMenu:linkAllBooks()
       saveShelves(guess_scan)
       local text = BulkLink.guessSummary(guess_scan)
       if details then text = text .. "\n\n" .. DetailsSync.summary(details) end
+      if guess_scan.cancelled then return StatusDialogs.report(text) end
       if #guess_scan.linked == 0 then
         self:reportLinking(text)
         return
@@ -979,7 +980,8 @@ function HardcoverMenu:linkAllBooks()
         text = text .. "\n\n" .. _("Guesses can be wrong. You can also check them later in Settings > Linking."),
         ok_text = _("Check them"),
         cancel_text = _("Later"),
-        ok_callback = function() self:reviewGuessedLinks() end,
+        ok_callback = function() self:reviewGuessedLinks(nil, function() self:reportLinking() end) end,
+        cancel_callback = function() self:reportLinking() end,
       }
     end)
   end
@@ -1030,6 +1032,7 @@ function HardcoverMenu:linkAllBooks()
         ok_text = _("Guess"),
         cancel_text = _("Not now"),
         ok_callback = function() guess(scan.unmatched) end,
+        cancel_callback = function() self:reportLinking() end,
       }
     end)
   end
@@ -1078,7 +1081,8 @@ function HardcoverMenu:importReadingHistory()
   local stats_books = stats and stats:books()
   if not stats_books or next(stats_books) == nil then
     if stats then stats:close() end
-    StatusDialogs.info(_("KOReader has no reading statistics yet."), 3)
+    StatusDialogs.info(stats_books and _("KOReader has no reading statistics yet.")
+      or _("Could not read KOReader’s reading statistics."), 3)
     return
   end
 
@@ -1098,10 +1102,11 @@ function HardcoverMenu:importReadingHistory()
     return
   end
 
+  local user_id = User:getId()
   local privacy
   local scan = StatsImport.new(books, {
     visits = function(ids) return stats:visits(ids) end,
-    fetch = function(book_id) return Api:getImportState(book_id, User:getId()) end,
+    fetch = function(book_id) return Api:getImportState(book_id, user_id) end,
     privacy = function()
       if not privacy then
         local me = Api:me()
@@ -1128,7 +1133,7 @@ function HardcoverMenu:importReadingHistory()
       cutoffs[tostring(book_id)] = day
       self.settings:updateSetting(SETTING.STATS_IMPORT_CUTOFFS, cutoffs)
     end,
-  }, { granularity = "day", today = os.date("%Y-%m-%d"), tz = Plan.deviceOffset })
+  }, { user_id = user_id, granularity = "day", today = os.date("%Y-%m-%d"), tz = Plan.deviceOffset })
 
   local text = _("Adds a progress entry to Hardcover for each day you read, then each book's current page, or its finish date if KOReader has it as finished. A book's history stops where its entries on Hardcover begin, so nothing already there is changed. This can take a few minutes and can be stopped.")
   if not_linked then text = text .. "\n\n" .. not_linked end
@@ -1154,7 +1159,7 @@ function HardcoverMenu:importReadingHistory()
         on_finish = function(finished)
           stats:close()
           local dm = self.dialog_manager
-          if #finished.imported > 0 and dm and dm.downloadShelf then
+          if finished.wrote and dm and dm.downloadShelf then
             for _index, status_id in ipairs(require("hardcover/lib/home").statusIds()) do
               dm:downloadShelf(status_id, { check = true })
             end
@@ -1172,11 +1177,11 @@ function HardcoverMenu:reportLinking(text)
   local lfs = require("libs/libkoreader-lfs")
   local path = require("hardcover/lib/koreader_stats").path()
   if self.settings:readSetting(SETTING.STATS_IMPORT_OFFERED) or lfs.attributes(path, "mode") ~= "file" then
-    StatusDialogs.report(text)
+    if text then StatusDialogs.report(text) end
     return
   end
   self.settings:updateSetting(SETTING.STATS_IMPORT_OFFERED, true)
-  local title, rest = tostring(text):match("^([^\n]*)\n*(.*)$")
+  local title, rest = (text or _("Import reading history?")):match("^([^\n]*)\n*(.*)$")
   StatusDialogs.confirm {
     title = title,
     text = (rest ~= "" and (rest .. "\n\n") or "")
@@ -1188,12 +1193,16 @@ function HardcoverMenu:reportLinking(text)
 end
 
 -- One book at a time: is this guessed link right?
-function HardcoverMenu:reviewGuessedLinks(menu_instance)
+function HardcoverMenu:reviewGuessedLinks(menu_instance, on_done)
   local BulkLink = require("hardcover/lib/bulk_link")
-  if #BulkLink.guessedBooks(self.settings:readSetting("books")) == 0 then return end
+  if #BulkLink.guessedBooks(self.settings:readSetting("books")) == 0 then
+    if on_done then on_done() end
+    return
+  end
   require("hardcover/lib/ui/guess_review_dialog").show {
     settings = self.settings,
     on_done = function()
+      if on_done then on_done() end
       if menu_instance and menu_instance.updateItems then menu_instance:updateItems() end
     end,
   }

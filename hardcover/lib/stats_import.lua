@@ -36,23 +36,29 @@ function StatsImport.match(files, stats_books, read_sidecar)
   for file in pairs(files or {}) do names[#names + 1] = file end
   table.sort(names)
 
-  local books, by_book, used = {}, {}, {}
+  local books, by_book, used, seen = {}, {}, {}, {}
   for _, file in ipairs(names) do
     local link = files[file]
     local book_id = type(link) == "table" and tonumber(link.book_id)
     local sidecar = book_id and read_sidecar(file)
     local md5 = sidecar and sidecar.md5
     local stats = md5 and stats_books[md5]
-    if stats and not used[md5] then
+    if stats then
       used[md5] = true
       local book = by_book[book_id]
       if not book then
         book = { book_id = book_id, edition_id = tonumber(link.edition_id), pages = tonumber(link.pages),
           title = link.title or stats.title, ids = {} }
         by_book[book_id] = book
+        seen[book_id] = {}
         books[#books + 1] = book
       end
-      for _, id in ipairs(stats.ids) do book.ids[#book.ids + 1] = id end
+      for _, id in ipairs(stats.ids) do
+        if not seen[book_id][id] then
+          seen[book_id][id] = true
+          book.ids[#book.ids + 1] = id
+        end
+      end
       -- one file marked finished is enough; "abandoned" only counts when nothing says finished
       if sidecar.summary == "complete" or (sidecar.summary == "abandoned" and not book.summary) then
         book.summary = sidecar.summary
@@ -79,8 +85,8 @@ end
 --   history(book, edition_id, privacy_setting_id, rows)  how many entries were written, or nil
 --   page(read, edition_id, pages, action_at)
 --   finish(read, date)
---   cutoff(book_id), save_cutoff(book_id, day)   the stored cutoff (see stats_import_plan.lua)
--- and options: granularity ("day", "week", "month"), today ("YYYY-MM-DD"), tz (seconds or a
+--   cutoff(key), save_cutoff(key, day)   the stored cutoff (see stats_import_plan.lua)
+-- and options: user_id, granularity ("day", "week", "month"), today ("YYYY-MM-DD"), tz (seconds or a
 -- function, see Plan.forBook).
 function StatsImport.new(books, deps, options)
   return {
@@ -133,13 +139,13 @@ function StatsImport.step(scan)
   end
 
   local state = deps.fetch(book.book_id)
-  if not state then
+  if state and not book.rows then book.rows = deps.visits(book.ids) end
+  if not state or not book.rows then
     book.errors = (book.errors or 0) + 1
     if book.errors >= MAX_ERRORS then close(scan, book, "failed") end
     return true
   end
 
-  book.rows = book.rows or deps.visits(book.ids) or {}
   local user_book = state.user_book or nil
   local open_reads, read, after = 0, nil, nil
   for _, candidate in ipairs(user_book and user_book.user_book_reads or {}) do
@@ -154,7 +160,17 @@ function StatsImport.step(scan)
   for _, at in ipairs(state.progress or {}) do remote_rows[#remote_rows + 1] = { action_at = at } end
   local edition = read and type(read.edition) == "table" and read.edition
   local pages = edition and tonumber(edition.pages) or book.pages
-  local stored = deps.cutoff(book.book_id)
+  -- An insert can take several polls to appear, even if its response was lost.
+  if book.waiting and not read then
+    book.waiting = book.waiting + StatsImport.RATE
+    if book.waiting >= 30 then close(scan, book, "failed") end
+    return true
+  end
+  -- History is written only after a read exists. Persist its cutoff at that point.
+  local key = options.user_id and read and read.id
+    and table.concat({ options.user_id, book.book_id, read.id, after or "" }, ":")
+  if read then book.waiting = nil end
+  local stored = key and deps.cutoff(key)
 
   local plan = Plan.forBook({
     rows = book.rows, pages = pages, tz = options.tz, granularity = options.granularity,
@@ -166,7 +182,7 @@ function StatsImport.step(scan)
     close(scan, book, book.touched and "imported" or "skipped", plan.skip)
     return true
   end
-  if plan.cutoff and not stored then deps.save_cutoff(book.book_id, plan.cutoff) end
+  if key and plan.cutoff and not stored then deps.save_cutoff(key, plan.cutoff) end
   book.looks_finished = plan.looks_finished or nil
 
   local step = plan.steps[1]
@@ -183,7 +199,12 @@ function StatsImport.step(scan)
   elseif step.kind == "status" then
     ok = deps.status(user_book)
   elseif step.kind == "start" then
-    if read then ok = deps.start(read, step.date) else ok = deps.add_read(user_book, step.date) end
+    if read then
+      ok = deps.start(read, step.date)
+    else
+      book.waiting = 0
+      ok = deps.add_read(user_book, step.date)
+    end
   elseif step.kind == "history" then
     local privacy = user_book and tonumber(user_book.privacy_setting_id) or deps.privacy()
     local written = deps.history(book, edition_id, privacy, Plan.chunks(step.rows, StatsImport.CHUNK)[1])
@@ -200,6 +221,7 @@ function StatsImport.step(scan)
     return true
   end
   book.errors = 0
+  scan.wrote = true
   book.touched = true
   -- the page and the finish are always a book's last step
   if step.kind == "page" or step.kind == "finish" then close(scan, book, "imported") end
@@ -229,6 +251,10 @@ function StatsImport.summary(scan, _, T)
     lines[1] = T(_("Imported the reading history of %1 books"), tostring(#scan.imported))
   end
   if scan.cancelled then lines[#lines + 1] = _("Stopped before the end. Start it again to go on.") end
+  local partial = scan.cancelled and scan.books[scan.index]
+  if partial and partial.touched then
+    lines[#lines + 1] = T(_("Partly imported: %1."), partial.title)
+  end
   if #scan.current == 1 then
     lines[#lines + 1] = _("1 book was already up to date.")
   elseif #scan.current > 1 then

@@ -73,7 +73,8 @@ function KoreaderStats:visits(ids)
   for _, id in ipairs(ids or {}) do
     local list = rows(self.conn,
       "SELECT page, total_pages, start_time, duration FROM page_stat_data WHERE id_book = ?", id)
-    for _, row in ipairs(list or {}) do
+    if not list then return nil end
+    for _, row in ipairs(list) do
       out[#out + 1] = { page = row[1], total_pages = row[2], start_time = row[3], duration = row[4] }
     end
   end

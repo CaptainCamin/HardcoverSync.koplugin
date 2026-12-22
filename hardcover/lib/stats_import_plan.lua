@@ -105,21 +105,22 @@ local function periodKey(day_number, granularity)
   return math.floor((day_number + 3) / 7) -- weeks run Monday to Sunday
 end
 
--- A page is reading, not a jump, when most of the pages up to it were read before it: a look at the
+-- A page is reading, not a jump, when at least five of the preceding ten pages were read before it: a look at the
 -- notes, the glossary or the last chapter lands on a page or two on its own. "Before" is in time:
 -- a page looked at on day one does not count later because the reader got there by then.
 -- One visit of 90 s or more counts on its own: picking a book up again where it was left (on
 -- paper, another device) lands on one page and stays there. Separate short looks never add up.
-local WINDOW, NEEDED, DWELL = 10, 5, 90 -- 5 of the 10 pages ending at the page
+local WINDOW, NEEDED, DWELL = 10, 5, 90 -- 5 of the 10 preceding pages
 
 -- One entry per local reading day, oldest first: { day, number, fraction, last }. `fraction` is
 -- the furthest position reached by reading that day (0 when the day held only jumps).
-function Plan.days(rows, tz)
+function Plan.days(rows, tz, after)
   local visits = {}
   for _, row in ipairs(rows or {}) do
     local page, total = tonumber(row.page), tonumber(row.total_pages)
     local start, duration = tonumber(row.start_time), tonumber(row.duration) or 0
-    if page and total and total > 0 and start and duration >= MIN_DURATION then
+    if page and total and total > 0 and start and duration >= MIN_DURATION
+        and (not after or localDay(start, tz) > after) then
       visits[#visits + 1] = { page = page, total = total, start = start, duration = duration }
     end
   end
@@ -135,7 +136,7 @@ function Plan.days(rows, tz)
     read[visit.total] = seen
     seen[visit.page] = true
     local count = 0
-    for q = visit.page - WINDOW + 1, visit.page do
+    for q = visit.page - WINDOW, visit.page - 1 do
       if seen[q] then count = count + 1 end
     end
     local number = localDay(visit.start, tz)
@@ -177,16 +178,9 @@ function Plan.forBook(input)
   if input.status_id == STATUS.READ then return { skip = "finished on Hardcover" } end
   if input.status_id == STATUS.DNF then return { skip = "did not finish on Hardcover" } end
   if input.summary == "abandoned" then return { skip = "abandoned in KOReader" } end
-  local days = Plan.days(input.rows, input.tz)
-  -- a re-read: only the reading since the last finished read is this read's
+  -- Prior reads must not contribute to the page window of a reread.
   local after = Plan.dayNumber(input.after)
-  if after then
-    local since_finish = {}
-    for _, entry in ipairs(days) do
-      if entry.number > after then since_finish[#since_finish + 1] = entry end
-    end
-    days = since_finish
-  end
+  local days = Plan.days(input.rows, input.tz, after)
   if #days == 0 then return { skip = "no reading statistics" } end
   if (input.open_reads or 0) > 1 then return { skip = "several open reads: tidy up on Hardcover first" } end
   -- Without a page count on Hardcover the read cannot hold a position (it shows 0%), so history
