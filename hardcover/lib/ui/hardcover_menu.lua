@@ -1009,6 +1009,92 @@ function HardcoverMenu:saveDetails(settings, on_finish)
   })
 end
 
+-- One offer when upgrading an existing library. A new installation has
+-- no links yet and will save editions as books are linked.
+function HardcoverMenu:offerOfflineEditions()
+  if self.settings:readSetting(SETTING.EDITIONS_OFFERED) then return end
+  self.settings:updateSetting(SETTING.EDITIONS_OFFERED, true)
+  local books = self.settings:readSetting(SETTING.BOOKS) or {}
+  for _file, link in pairs(books) do
+    if type(link) == "table" and tonumber(link.book_id) then
+      StatusDialogs.confirm {
+        title = _("Change editions offline"),
+        text = _("Hardcover Sync now saves editions when you link a book online. Download edition lists for books you already linked? You can also do this later in Settings > Linking > Download editions."),
+        ok_text = _("Download"),
+        cancel_text = _("Later"),
+        ok_callback = function() self:downloadEditions() end,
+      }
+      return
+    end
+  end
+end
+
+function HardcoverMenu:resumeEditionDownload()
+  local pending = self.settings:readSetting(SETTING.EDITIONS_PENDING)
+  if pending and pending == self.settings:readSetting(SETTING.USER_ID) and Network.connected() then
+    self:downloadEditions()
+  end
+end
+
+function HardcoverMenu:downloadEditions()
+  local store = self.dialog_manager.read_store
+  local user_id = self.settings:readSetting(SETTING.USER_ID)
+  if not user_id or not store then
+    StatusDialogs.info(_("Sign in to Hardcover to download editions."), 4)
+    return
+  end
+  if not Network.connected() then
+    self.settings:updateSetting(SETTING.EDITIONS_PENDING, user_id)
+    StatusDialogs.info(_("Editions will download when you reconnect."), 4)
+    return
+  end
+  if self.settings:readSetting(SETTING.EDITIONS_PENDING) then
+    self.settings:updateSetting(SETTING.EDITIONS_PENDING, false)
+  end
+  local ids, seen = {}, {}
+  for _, link in pairs(self.settings:readSetting(SETTING.BOOKS) or {}) do
+    local id = type(link) == "table" and tonumber(link.book_id)
+    if id and not seen[id] then
+      seen[id] = true
+      ids[#ids + 1] = id
+    end
+  end
+  if #ids == 0 then return StatusDialogs.info(_("No linked books.")) end
+  local function active()
+    return Network.connected() and self.settings:readSetting(SETTING.USER_ID) == user_id
+  end
+  self:runScan({ index = 0, saved = 0 }, {
+    heading = _("Downloading editions"),
+    rate = 3, -- findEditions makes up to two requests per book
+    done = function(scan) return scan.cancelled or scan.index >= #ids or not active() end,
+    step = function(scan)
+      scan.index = scan.index + 1
+      local id = ids[scan.index]
+      local cached = store:get(user_id, id)
+      if cached and cached.editions and #cached.editions > 0 then
+        scan.saved = scan.saved + 1
+        return false
+      end
+      local ok, rows = pcall(Api.findEditions, Api, id, user_id, true)
+      if ok and rows and #rows > 0 and active() and store:putEditions(user_id, id, rows) then
+        scan.saved = scan.saved + 1
+      end
+      return true
+    end,
+    progress = function(scan)
+      return T(_("Checked %1 of %2 books"), tostring(scan.index), tostring(#ids))
+    end,
+    fraction = function(scan) return scan.index / #ids end,
+    on_finish = function(scan)
+      local text = T(_("Editions available offline for %1 of %2 linked books."), tostring(scan.saved), tostring(#ids))
+      if scan.saved < #ids then
+        text = text .. " " .. _("Run Download editions again to retry the remaining books.")
+      end
+      StatusDialogs.report(text)
+    end,
+  })
+end
+
 -- Settings > Linking > Save details of linked books: for books linked earlier, or whose details
 -- were not saved when they were linked.
 function HardcoverMenu:saveLinkedDetails()
@@ -2439,6 +2525,14 @@ function HardcoverMenu:getSettingsSubMenuItems()
       help = _("Links made by \"Link all books on this device\" from a title and author are guesses. This goes through them one at a time: keep the link if it is right, unlink the book if it is not."),
       callback = function(menu_instance) self:reviewGuessedLinks(menu_instance) end,
       keep_menu_open = true,
+    },
+    {
+      section = SECTION.LINKING,
+      text = _("Download editions"),
+      callback = function(menu_instance)
+        closeMenu(menu_instance)
+        self:downloadEditions()
+      end,
     },
     {
       section = SECTION.LINKING,
