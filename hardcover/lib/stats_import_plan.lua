@@ -182,12 +182,16 @@ function Plan.forBook(input)
   if closed and not boundary then return { skip = "unknown finish" } end
   -- Prior reads must not contribute to the page window of a reread.
   local after = Plan.dayNumber(input.after)
-  local days = Plan.days(input.rows, input.tz, after)
+  local first = closed and Plan.dayNumber(read.started_at)
+  -- Plan.days takes an exclusive lower bound. Include the start day, but
+  -- never let earlier visits contribute to the ten-page reading window.
+  local lower = after
+  if first and (not lower or first - 1 > lower) then lower = first - 1 end
+  local days = Plan.days(input.rows, input.tz, lower)
   if closed then
-    local first = Plan.dayNumber(read.started_at)
     local eligible = {}
     for _, day in ipairs(days) do
-      if day.number < boundary and (not first or day.number >= first) then
+      if day.number < boundary then
         eligible[#eligible + 1] = day
       end
     end
@@ -233,7 +237,23 @@ function Plan.forBook(input)
   -- so a change of the clocks never puts two of them 23 hours apart.
   local tz = input.tz
   local stamp_offset = offsetAt(tz, days[#days].number * DAY + EVENING)
-  local function stamp(number) return number * DAY + EVENING - stamp_offset end
+  -- A finish belongs to an account calendar date, not a device timestamp.
+  -- Even in UTC+14, 09:59 UTC on the prior day is before that date. Use
+  -- one time throughout the backfill to preserve the 24-hour spacing.
+  local finish_boundary = boundary or (finished and not history_only and Plan.dayNumber(finish_day))
+  local stamp_time = EVENING - stamp_offset
+  local earliest_finish = finish_boundary and finish_boundary * DAY - 14 * 3600
+  if finish_boundary then
+    local safe_time = math.min(stamp_time, 10 * 3600 - 60)
+    for _, day in ipairs(days) do
+      if day.number >= finish_boundary then break end
+      -- In far-western zones an earlier stamp could move a visit to the
+      -- preceding device day. Keep the usual time and omit any unsafe row.
+      if localDay(day.number * DAY + safe_time, tz) ~= day.number then break end
+      if day.number == finish_boundary - 1 then stamp_time = safe_time end
+    end
+  end
+  local function stamp(number) return number * DAY + stamp_time end
   local cutoff = Plan.dayNumber(input.cutoff)
   local remote_times, remote_dates, existing = {}, {}, {}
   local earliest
@@ -286,7 +306,7 @@ function Plan.forBook(input)
   local terminal, terminal_at, terminal_day, collision
   if finished and not history_only then
     terminal_day = Plan.dayNumber(finish_day)
-    terminal_at = stamp(terminal_day)
+    terminal_at = terminal_day * DAY + EVENING - stamp_offset
     terminal = { kind = "finish", date = finish_day }
   elseif pages and not history_only then
     local page = position(best)
@@ -324,7 +344,7 @@ function Plan.forBook(input)
   end
 
   local history = {}
-  local nearby = false
+  local nearby, finish_guard = false, false
   local shown = 0 -- the position the previous period ended on
   for _, key in ipairs(order) do
     local entry = last_of_period[key]
@@ -332,7 +352,9 @@ function Plan.forBook(input)
     if page > shown then
       local action_at = stamp(entry.number)
       local reserved = terminal and (entry.number == terminal_day or math.abs(action_at - terminal_at) < DAY)
-      if entry.number >= since and key ~= current and not reserved and nearRemote(action_at) then
+      if earliest_finish and action_at >= earliest_finish then
+        finish_guard = true
+      elseif entry.number >= since and key ~= current and not reserved and nearRemote(action_at) then
         nearby = true
       elseif entry.number >= since and key ~= current and not reserved then
         history[#history + 1] = {
@@ -359,6 +381,7 @@ function Plan.forBook(input)
       and (tonumber(read.progress_pages) or 0) > position(best),
     no_position = pages and best == 0,
     nearby = nearby,
+    finish_guard = finish_guard,
     past_cutoff = past_cutoff,
     closed = closed,
     cutoff = cutoff and Plan.dayString(cutoff) or nil,

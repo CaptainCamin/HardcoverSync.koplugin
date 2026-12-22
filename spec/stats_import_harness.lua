@@ -107,6 +107,7 @@ local function hardcover()
     status = function(ub)
       if not write() then return nil end
       ub.status_id = 2
+      if #ub.user_book_reads == 0 then read(ub, "2026-12-20", nil) end
       return true
     end,
     add_read = function(ub, date)
@@ -692,6 +693,87 @@ check("on-hold books enter Paused without advancing an existing shelf", function
     book(2, nil, { summary = "abandoned" }) }, hc.deps, OPTIONS))
   assert(hc.records[1].status_id == 4 and hc.records[2].status_id == 1)
   assert(#scan.imported == 2 and #hc.records[2].user_book_reads == 0 and hc.history_requests == 2)
+end)
+
+check("a delayed automatic read is never duplicated after adding or moving a book", function()
+  for _, operation in ipairs({ "add", "status" }) do
+    local hc = hardcover()
+    hc.visits[1] = stat({}, 0, 40)
+    if operation == "status" then hc.record(1, 1) end
+    local fetch, mutate = hc.deps.fetch, hc.deps[operation]
+    local writes, polls = 0, 0
+    hc.deps[operation] = function(...)
+      writes = writes + 1
+      local result = mutate(...)
+      local ub = hc.records[1]
+      if #ub.user_book_reads == 0 then hc.read(ub, "2026-12-20", nil) end
+      return result
+    end
+    hc.deps.fetch = function(id)
+      local state = fetch(id)
+      if writes > 0 then
+        polls = polls + 1
+        if polls == 1 and operation == "add" then state.user_book = false
+        elseif polls <= 4 then
+          state.user_book = { id = hc.records[id].id, status_id = 2, privacy_setting_id = 3, user_book_reads = {} }
+        end
+      end
+      return state
+    end
+    hc.deps.add_read = function() error("inserted a second read") end
+    local scan = run(StatsImport.new({ book(1) }, hc.deps, OPTIONS))
+    assert(writes == 1 and #scan.imported == 1)
+    local reads = hc.records[1].user_book_reads
+    assert(#reads == 1 and reads[1].started_at == "2026-01-05" and reads[1].progress_pages == 80)
+  end
+end)
+
+check("an invisible automatic read times out without a second insert", function()
+  local hc = hardcover()
+  hc.visits[1] = stat({}, 0, 40)
+  hc.deps.add = function() hc.record(1, 2); return true end
+  hc.deps.add_read = function() error("inserted a second read") end
+  local scan = run(StatsImport.new({ book(1) }, hc.deps, OPTIONS))
+  assert(#scan.failed == 1 and hc.requests <= 12 and not hc.entries[1])
+end)
+
+check("previous-day progress cannot occupy the finish date in the account zone", function()
+  local hc = hardcover()
+  hc.visits[1] = stat(stat({}, 0, 40), 1, 100)
+  local fetch = hc.deps.fetch
+  hc.deps.fetch = function(id)
+    local state = fetch(id)
+    for i, at in ipairs(state.progress) do
+      local date = os.date("!%Y-%m-%d", hc.entries[id][i].at + ACCOUNT_TZ)
+      state.progress[i] = { action_at = at, journal_date = date }
+    end
+    return state
+  end
+  local scan = run(StatsImport.new({ book(1, nil, { summary = "complete" }) }, hc.deps, OPTIONS))
+  assert(#scan.imported == 1 and hc.records[1].status_id == 3)
+  assert(hc.records[1].user_book_reads[1].finished_at == "2026-01-06")
+  local entries = hc.entries[1]
+  assert(#entries == 2 and entries[1].values.pages == 80 and entries[2].values.completion)
+  assert(not entries[1].overwritten and not entries[2].overwritten)
+end)
+
+check("a lost add response is reconciled without repeating the write", function()
+  local hc = hardcover()
+  hc.visits[1] = stat({}, 0, 40)
+  local add, fetch = hc.deps.add, hc.deps.fetch
+  local writes, polls = 0, 0
+  hc.deps.add = function(...)
+    writes = writes + 1
+    add(...)
+    return nil
+  end
+  hc.deps.fetch = function(id)
+    polls = polls + 1
+    if polls <= 4 then return { user_book = false, progress = {} } end
+    return fetch(id)
+  end
+  local scan = run(StatsImport.new({ book(1) }, hc.deps, OPTIONS))
+  assert(writes == 1 and #scan.imported == 1 and #scan.uncertain == 0)
 end)
 
 r.finish()

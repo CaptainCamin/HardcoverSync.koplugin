@@ -219,20 +219,32 @@ function StatsImport.step(scan)
   elseif target_edition and target_edition ~= book.edition_id then
     pages = nil -- the local page count describes a different edition
   end
-  -- An insert can take several polls to appear, even if its response was lost.
-  if book.waiting and not read then
+  -- Adding a Currently Reading book and moving one onto that shelf can both
+  -- create a read. The shelf may appear several polls before its read does.
+  if book.waiting then
     book.errors = 0
-    book.waiting = book.waiting + StatsImport.RATE
-    if book.waiting >= 30 then close(scan, book, "failed") end
-    return true
+    local automatic = book.waiting ~= "start"
+    local ready = open_reads > 0 and (not automatic or user_book.status_id == Hardcover.STATUS.READING)
+    if not ready then
+      book.wait_polls = (book.wait_polls or 0) + 1
+      if book.wait_polls < VERIFY_POLLS then return true end
+      -- Retry an unanswered shelf write once only if the original state still holds.
+      local unchanged = (book.waiting == "add" and not user_book)
+        or (book.waiting == "status" and user_book and user_book.status_id == Hardcover.STATUS.TO_READ)
+      if not unchanged or book.uncertain ~= book.waiting or book.retried_shelf then
+        close(scan, book, "failed")
+        return true
+      end
+      book.retried_shelf = true
+    elseif book.uncertain == book.waiting then
+      book.uncertain = nil
+      scan.wrote, book.touched = true, true
+    end
+    book.waiting, book.wait_polls = nil, nil
   end
   -- Shelf-only backfills may not have a read ID.
   local scope = read and read.id or (user_book and user_book.id and ("shelf-" .. user_book.id))
   local key = options.user_id and scope and table.concat({ options.user_id, book.book_id, scope, after or "" }, ":")
-  if read and book.waiting then
-    book.waiting = nil
-    if book.uncertain == "start" then book.uncertain = nil end
-  end
   local stored = key and deps.cutoff(key)
 
   local plan = Plan.forBook({
@@ -249,6 +261,7 @@ function StatsImport.step(scan)
 
   local note = scan.notes[scan.index] or { title = book.title }
   note.no_pages, note.history_only, note.closed = plan.no_pages, plan.history_only, plan.closed
+  note.finish_guard = note.finish_guard or plan.finish_guard
   if note.nearby == nil then
     note.nearby, note.past_cutoff = plan.nearby, plan.past_cutoff
     note.ahead, note.no_position = plan.ahead, plan.no_position
@@ -349,15 +362,17 @@ function StatsImport.step(scan)
     end
   elseif step.kind == "add" then
     if book.private_requested then privacy = PRIVACY.PRIVATE end
+    if step.status_id == Hardcover.STATUS.READING then book.waiting = "add" end
     ok = deps.add(book, privacy, step.status_id)
     if ok and book.private_requested then book.privacy_updated = true end
   elseif step.kind == "status" then
+    if not read then book.waiting = "status" end
     ok = deps.status(user_book)
   elseif step.kind == "start" then
     if read then
       ok = deps.start(read, step.date)
     else
-      book.waiting = 0
+      book.waiting = "start"
       ok = deps.add_read(user_book, step.date)
     end
   elseif step.kind == "history" then
@@ -470,6 +485,9 @@ function StatsImport.summary(scan, _, T)
     end
     if note.past_cutoff then
       lines[#lines + 1] = T(_("Skipped backfill for %1 from the start of existing Hardcover history onward."), note.title)
+    end
+    if note.finish_guard then
+      lines[#lines + 1] = T(_("Skipped progress just before the finish of %1 to protect its finish date across time zones."), note.title)
     end
     if note.nearby then
       lines[#lines + 1] = T(_("Skipped progress near existing Hardcover entries for %1."), note.title)

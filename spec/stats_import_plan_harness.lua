@@ -518,4 +518,34 @@ check("a genuine visit can clear a collision with the default stamp", function()
   assert(step(plan, "page").action_at == (MONDAY + 7) * DAY + 21 * 3600 - TZ)
 end)
 
+check("visits before a closed read began cannot qualify a brief last-page glance", function()
+  local input = base({ status_id = 3, read = { started_at = "2026-01-12", finished_at = "2026-01-14" },
+    rows = { stat(0, 99), visit(7, 100, 100, 10) } })
+  assert(not step(Plan.forBook(input), "history"))
+  input.rows = flatten({ stat(7, 99), visit(8, 100, 100, 10) })
+  input.granularity = "day"
+  local rows = step(Plan.forBook(input), "history").rows
+  assert(#rows == 2 and rows[1].day == "2026-01-12" and rows[2].pages == 199)
+end)
+
+check("finish protection preserves the device day and spacing up to UTC+14", function()
+  local function daily(zone)
+    local visits = {}
+    for d = 0, 2 do
+      visits[#visits + 1] = { page = 20 + 40 * d, total_pages = 100, duration = 120,
+        start_time = (MONDAY + d) * DAY + 12 * 3600 - zone }
+    end
+    return Plan.forBook(base({ tz = zone, granularity = "day", summary = "complete", rows = visits }))
+  end
+  local plan = daily(3600)
+  local rows = step(plan, "history").rows
+  assert(#rows == 2 and rows[2].action_at - rows[1].action_at == DAY)
+  assert(math.floor((rows[2].action_at + 14 * 3600) / DAY) == MONDAY + 1)
+  assert(step(plan, "finish").date == "2026-01-07")
+  local west = daily(-11 * 3600)
+  local earlier = step(west, "history").rows
+  assert(west.finish_guard and #earlier == 1 and math.floor((earlier[1].action_at - 11 * 3600) / DAY) == MONDAY)
+  assert(step(west, "finish").date == "2026-01-07")
+end)
+
 r.finish()
