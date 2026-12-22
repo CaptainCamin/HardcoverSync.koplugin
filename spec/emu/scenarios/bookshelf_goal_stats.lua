@@ -162,7 +162,7 @@ return {
     show(square, square)
     -- Small squares may use the existing short "Goal" heading. The ring
     -- must keep its percentage and the annual ledger must label its facts.
-    for _, text in ipairs({ "Goal", "46", "70", "books", "66%", "10", "Pages read", "Average pages",
+    for _, text in ipairs({ "Goal", "46", "70", "books", "66%", tostring(#rows), "Pages read", "Average pages",
       tostring(today.year), grouped(total), "pages", "Best: " .. best }) do
       emu:expectText(text)
     end

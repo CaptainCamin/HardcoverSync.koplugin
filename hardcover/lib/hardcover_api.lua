@@ -1547,8 +1547,9 @@ local function actionAt(at)
   return at and at > 0 and os.date("!%Y-%m-%dT%H:%M:%SZ", at) or nil
 end
 
--- `at` (optional, os.time): when the change was made, see actionAt.
-function HardcoverApi:updateUserBook(book_id, status_id, privacy_setting_id, edition_id, at)
+-- `at` (optional, os.time): when the change was made, see actionAt. `imported`: added by an
+-- import, which Hardcover does not post to the reader's feed.
+function HardcoverApi:updateUserBook(book_id, status_id, privacy_setting_id, edition_id, at, imported)
   if not privacy_setting_id then
     local me = self:me()
     privacy_setting_id = me.account_privacy_setting_id or 1
@@ -1571,6 +1572,7 @@ function HardcoverApi:updateUserBook(book_id, status_id, privacy_setting_id, edi
     status_id = status_id,
     edition_id = edition_id,
     action_at = actionAt(at),
+    imported = imported or nil,
   }
 
   local result, err = self:query(query, { object = update_args })
@@ -1732,6 +1734,69 @@ function HardcoverApi:createJournalEntry(object)
   if created then return created end
   -- the reason goes back too: the queue holds a refused entry but retries one never answered
   return nil, err
+end
+
+-- For the statistics import: a book's library record (false when it is not in the library) and
+-- the times of its progress entries, every one of them, 100 to a request.
+function HardcoverApi:getImportState(book_id, user_id)
+  local record, times = nil, {}
+  repeat
+    local result, err = self:query([[
+      query ($book: Int!, $user: Int!, $offset: Int!) {
+        user_books(where: { book_id: { _eq: $book }, user_id: { _eq: $user } }) { ...UserBookParts }
+        reading_journals(where: { book_id: { _eq: $book }, user_id: { _eq: $user },
+          event: { _eq: "progress_updated" } }, order_by: { id: asc }, limit: 100, offset: $offset) {
+          action_at journal_date
+        }
+      }
+    ]] .. user_book_fragment, { book = book_id, user = user_id, offset = #times })
+    if not result or type(result.reading_journals) ~= "table" or type(result.user_books) ~= "table" then
+      return nil, err or { error = "no_response" }
+    end
+    record = result.user_books[1] or false
+    for _, row in ipairs(result.reading_journals) do
+      if type(row.action_at) ~= "string" then return nil, { error = "missing journal time" } end
+      times[#times + 1] = row
+    end
+  until #result.reading_journals < 100
+  return { user_book = record, progress = times }
+end
+
+-- Back-dated progress entries for a book, many to a request. `rows`: { action_at (os.time),
+-- pages, pages_was, progress, progress_was }; pages are nil for an edition with no page count.
+-- Hardcover keeps one progress entry per read per day and overwrites it on a second insert, so
+-- the caller keeps rows away from days that have one. Returns how many were written, or nil and
+-- the reason.
+function HardcoverApi:addProgressEntries(book_id, edition_id, privacy_setting_id, rows)
+  -- [] and not {}: KOReader's json marks an empty list as an array
+  local function noTags() return json.util and json.util.InitArray and json.util.InitArray({}) or {} end
+  local declarations, selections, variables = {}, {}, {}
+  for index, row in ipairs(rows) do
+    local name = "o" .. index
+    declarations[#declarations + 1] = "$" .. name .. ": ReadingJournalCreateType!"
+    selections[#selections + 1] = string.format(
+      "e%d: insert_reading_journal(object: $%s) { reading_journal { id } }", index, name)
+    variables[name] = {
+      book_id = book_id, edition_id = edition_id, event = "progress_updated",
+      privacy_setting_id = privacy_setting_id, tags = noTags(),
+      action_at = actionAt(row.action_at),
+      metadata = { progress_pages = row.pages, progress_pages_was = row.pages_was,
+        progress = row.progress, progress_was = row.progress_was },
+    }
+  end
+  if #selections == 0 then return 0 end
+  local result, err = self:query("mutation (" .. table.concat(declarations, ", ") .. ") {\n"
+    .. table.concat(selections, "\n") .. "\n}", variables)
+  if not result then return nil, err end
+  local written, acknowledged = 0, {}
+  for index = 1, #rows do
+    local answer = result["e" .. index]
+    if answer and answer.reading_journal and answer.reading_journal.id then
+      written = written + 1
+      acknowledged[rows[index].action_at] = true
+    end
+  end
+  return written, acknowledged
 end
 
 -- Change the text of one of your journal entries. Only the text is sent: privacy, tags and page
