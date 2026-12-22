@@ -80,6 +80,7 @@ end
 --                                 or nil when Hardcover could not be asked
 --   privacy()                     the account's default privacy, for books not in the library
 --   add(book, privacy_setting_id) add to the library as Currently Reading
+--   make_private(user_book)       set privacy only and return the updated record
 --   status(user_book)             move Want to Read to Currently Reading
 --   add_read(user_book, date)     a new read started on `date`
 --   start(read, date)             set the read's start
@@ -105,7 +106,9 @@ function StatsImport.new(books, deps, options)
 end
 
 function StatsImport.total(scan) return #scan.books end
-function StatsImport.done(scan) return scan.cancelled or scan.index > #scan.books end
+-- A pause ends the progress loop, keeping the database and current book open.
+function StatsImport.done(scan) return scan.cancelled or scan.awaiting_privacy or scan.index > #scan.books end
+
 function StatsImport.position(scan) return math.min(scan.index - 1, #scan.books) end
 
 local function isOpen(read)
@@ -125,6 +128,20 @@ local function close(scan, book, outcome, reason)
   if book.looks_finished then scan.looks_finished[#scan.looks_finished + 1] = book.title end
   book.rows = nil -- the visits can be large; the book is done with them
   scan.index = scan.index + 1
+end
+
+function StatsImport.choosePrivacy(scan, choice)
+  if not scan.awaiting_privacy then return end
+  scan.awaiting_privacy = nil
+  scan.privacy_choice = choice
+  local book = scan.books[scan.index]
+  if choice == "skip" then
+    close(scan, book, "skipped", "privacy unavailable")
+  elseif choice == "private" then
+    book.private_requested = true
+  else
+    scan.cancelled = true
+  end
 end
 
 -- One request (after a read of the book's state). Returns true when it used the network.
@@ -195,17 +212,44 @@ function StatsImport.step(scan)
   local edition_id = read and tonumber(read.edition_id) or user_book and tonumber(user_book.edition_id)
     or book.edition_id
   -- An existing book can be more private than the account default. Never substitute
-  -- one for the other. Unknown settings follow the normal retry and failure path.
+  -- one for the other. Retry before asking once for this scan.
   local privacy
   if user_book then
     privacy = tonumber(user_book.privacy_setting_id)
   elseif step.kind == "add" then
-    privacy = tonumber(deps.privacy())
+    local setting, err = deps.privacy()
+    if err == "account changed" then
+      close(scan, book, "failed")
+      return true
+    end
+    privacy = tonumber(setting)
+  end
+  local unknown = privacy ~= PRIVACY.PUBLIC and privacy ~= PRIVACY.FOLLOWS and privacy ~= PRIVACY.PRIVATE
+  if unknown and not book.private_requested then
+    book.privacy_attempts = (book.privacy_attempts or 0) + 1
+    if book.privacy_attempts < MAX_ERRORS then return true end
+    if not scan.privacy_choice then
+      scan.awaiting_privacy = true
+      return true
+    elseif scan.privacy_choice == "skip" then
+      close(scan, book, "skipped", "privacy unavailable")
+      return true
+    end
+    book.private_requested = true
   end
   local ok
-  if privacy ~= PRIVACY.PUBLIC and privacy ~= PRIVACY.FOLLOWS and privacy ~= PRIVACY.PRIVATE then
-    ok = false
+  if book.private_requested and user_book and privacy ~= PRIVACY.PRIVATE then
+    step = { kind = "privacy" }
+    -- Do not send progress until the library record is confirmed private.
+    if book.privacy_updated then
+      ok = false
+    else
+      local updated = deps.make_private(user_book)
+      ok = updated and tonumber(updated.privacy_setting_id) == PRIVACY.PRIVATE
+      book.privacy_updated = ok
+    end
   elseif step.kind == "add" then
+    if book.private_requested then privacy = PRIVACY.PRIVATE end
     ok = deps.add(book, privacy)
   elseif step.kind == "status" then
     ok = deps.status(user_book)
@@ -241,6 +285,7 @@ end
 -- What the plan's skip reasons say on the report.
 local function reasons(_)
   return {
+    ["privacy unavailable"] = _("could not verify privacy settings"),
     ["no reading statistics"] = _("no reading recorded"),
     ["abandoned in KOReader"] = _("marked as on hold in KOReader"),
     ["finished on Hardcover"] = _("already read on Hardcover"),

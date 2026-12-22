@@ -231,6 +231,32 @@ return {
     for i = before + 1, #calls do assert(calls[i] == "fetch", "the second run sent " .. calls[i]) end
     emu:closeAll()
 
+    -- A failed privacy lookup pauses before any insert. One choice covers both books.
+    records, entries = {}, {}
+    Api.me = function() return {} end
+    for _, choice in ipairs({ "Stop import", "Skip affected books", "Continue as private" }) do
+      tapRow("Import reading history from KOReader")
+      tapButton("Import")
+      for _i = 1, 300 do
+        emu:pump()
+        if emu:screenText():find("Continue as private", 1, true) then break end
+      end
+      emu:screenNodes()
+      emu:expectText("Could not verify Hardcover privacy")
+      assert(not next(records))
+      tapButton(choice)
+      local expected = choice == "Stop import" and "Import stopped"
+        or choice == "Skip affected books" and "could not verify privacy settings"
+        or "Imported the reading history of 2 books"
+      for _i = 1, 300 do
+        emu:pump()
+        if emu:screenText():find(expected, 1, true) then break end
+      end
+      emu:screenNodes()
+      emu:expectText(expected)
+      emu:closeAll()
+    end
+
     -- ---------------------------------------------------------------- the offer after linking
     settings:updateSetting(SETTING.STATS_IMPORT_OFFERED, false)
     menu:reportLinking("Linking finished\nLinked: 2")

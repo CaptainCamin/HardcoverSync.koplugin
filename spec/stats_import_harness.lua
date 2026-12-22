@@ -478,7 +478,9 @@ check("missing or invalid account privacy prevents library writes", function()
     return 99
   end
   local scan = run(StatsImport.new({ book(1) }, hc.deps, OPTIONS))
-  assert(attempts == 2 and not hc.records[1] and not scan.wrote and #scan.failed == 1)
+  assert(attempts == 2 and not hc.records[1] and not scan.wrote and scan.awaiting_privacy)
+  StatsImport.choosePrivacy(scan, "stop")
+  assert(scan.cancelled and not scan.wrote)
 end)
 
 check("a recovered account lookup passes the verified setting into the insert", function()
@@ -506,7 +508,58 @@ check("missing book privacy never falls back to a public account", function()
   hc.visits[1] = stat({}, 0, 50)
   hc.deps.privacy = function() error("unexpected account lookup") end
   local scan = run(StatsImport.new({ book(1) }, hc.deps, OPTIONS))
-  assert(not scan.wrote and #scan.failed == 1 and not hc.entries[1])
+  assert(not scan.wrote and scan.awaiting_privacy and not hc.entries[1])
+  hc.deps.make_private = function(record)
+    record.privacy_setting_id = 3
+    return record
+  end
+  StatsImport.choosePrivacy(scan, "private")
+  run(scan)
+  assert(#scan.imported == 1 and hc.privacy == 3)
+end)
+
+check("skip applies once per scan and leaves verified books alone", function()
+  local hc = hardcover()
+  for i = 1, 3 do hc.visits[i] = stat({}, 0, 50) end
+  hc.record(3, 2)
+  hc.deps.privacy = function() return nil end
+  local scan = run(StatsImport.new({ book(1), book(2), book(3) }, hc.deps, OPTIONS))
+  assert(scan.awaiting_privacy)
+  StatsImport.choosePrivacy(scan, "skip")
+  run(scan)
+  assert(#scan.skipped == 2 and #scan.imported == 1 and not scan.awaiting_privacy)
+  assert(run(StatsImport.new({ book(1) }, hc.deps, OPTIONS)).awaiting_privacy)
+end)
+
+check("private covers later affected books and survives a recovered lookup", function()
+  local hc = hardcover()
+  for i = 1, 2 do hc.visits[i] = stat({}, 0, 50) end
+  local calls, add = 0, hc.deps.add
+  hc.deps.privacy = function()
+    calls = calls + 1
+    if calls == 3 then return 1 end
+    return nil
+  end
+  hc.deps.add = function(b, privacy)
+    assert(privacy == 3)
+    return add(b)
+  end
+  local scan = run(StatsImport.new({ book(1), book(2) }, hc.deps, OPTIONS))
+  StatsImport.choosePrivacy(scan, "private")
+  run(scan)
+  assert(#scan.imported == 2 and not scan.awaiting_privacy)
+end)
+
+check("an unconfirmed private update cannot send history", function()
+  local hc = hardcover()
+  local ub = hc.record(1, 2)
+  ub.privacy_setting_id = nil
+  hc.visits[1] = stat({}, 0, 50)
+  hc.deps.make_private = function() return { privacy_setting_id = 3 } end
+  local scan = run(StatsImport.new({ book(1) }, hc.deps, OPTIONS))
+  StatsImport.choosePrivacy(scan, "private")
+  run(scan)
+  assert(#scan.failed == 1 and not hc.entries[1] and #ub.user_book_reads == 0)
 end)
 
 r.finish()

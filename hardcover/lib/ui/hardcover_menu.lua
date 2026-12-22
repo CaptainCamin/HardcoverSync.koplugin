@@ -1111,9 +1111,14 @@ function HardcoverMenu:importReadingHistory()
       if type(me) == "table" and tonumber(me.id) and tonumber(me.id) == tonumber(user_id) then
         return tonumber(me.account_privacy_setting_id)
       end
+      if type(me) == "table" and tonumber(me.id) then return nil, "account changed" end
       return nil
     end,
     add = function(book, privacy) return Api:updateUserBook(book.book_id, 2, privacy, book.edition_id, nil, true) end,
+    make_private = function(user_book)
+      -- A nil status omits status_id from the update object.
+      return Api:updateUserBookStatus(user_book.id, nil, HARDCOVER.PRIVACY.PRIVATE)
+    end,
     status = function(user_book) return Api:updateUserBookStatus(user_book.id, 2, user_book.privacy_setting_id) end,
     add_read = function(user_book, date) return Api:addRead(user_book.id, { started_at = date }) end,
     start = function(read, date) return Api:updateRead(read.id, { started_at = date }) end,
@@ -1143,7 +1148,31 @@ function HardcoverMenu:importReadingHistory()
     ok_text = _("Import"),
     cancel_callback = function() stats:close() end,
     ok_callback = function()
-      self:runScan(scan, {
+      local opts
+      local function askPrivacy()
+        local picker
+        local function choose(choice)
+          StatsImport.choosePrivacy(scan, choice)
+          if scan.cancelled then opts.on_finish(scan) else self:runScan(scan, opts) end
+        end
+        local function row(label, choice)
+          return { text = label, callback = function()
+            UIManager:close(picker)
+            choose(choice)
+          end }
+        end
+        picker = require("hardcover/lib/ui/picker").new {
+          title = _("Could not verify Hardcover privacy settings. For this import, make affected books and their history private, skip them, or stop?"),
+          rows = {
+            row(_("Continue as private"), "private"),
+            row(_("Skip affected books"), "skip"),
+            row(_("Stop import"), "stop"),
+          },
+          close_callback = function() choose("stop") end,
+        }
+        UIManager:show(picker)
+      end
+      opts = {
         heading = _("Importing reading history..."),
         step = StatsImport.step,
         done = StatsImport.done,
@@ -1156,6 +1185,7 @@ function HardcoverMenu:importReadingHistory()
           return total > 0 and StatsImport.position(running) / total or 0
         end,
         on_finish = function(finished)
+          if finished.awaiting_privacy and not finished.cancelled then return askPrivacy() end
           stats:close()
           local dm = self.dialog_manager
           if finished.wrote and dm and dm.downloadShelf then
@@ -1165,7 +1195,8 @@ function HardcoverMenu:importReadingHistory()
           end
           StatusDialogs.report(StatsImport.summary(finished, _, T))
         end,
-      })
+      }
+      self:runScan(scan, opts)
     end,
   }
 end
