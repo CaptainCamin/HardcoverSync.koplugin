@@ -1066,7 +1066,7 @@ end
 -- the linked books, as progress entries on Hardcover, one for each day read, then each book's
 -- current page or its finish (hardcover/lib/stats_import.lua). Runs like linkAllBooks: paced,
 -- with a progress bar, and it can be stopped and started again.
-function HardcoverMenu:importReadingHistory()
+function HardcoverMenu:importReadingHistory(review_offered)
   local KoreaderStats = require("hardcover/lib/koreader_stats")
   local Plan = require("hardcover/lib/stats_import_plan")
   local StatsImport = require("hardcover/lib/stats_import")
@@ -1086,7 +1086,7 @@ function HardcoverMenu:importReadingHistory()
     return
   end
 
-  local books, unlinked = StatsImport.match(self.settings:readSetting(SETTING.BOOKS) or {}, stats_books,
+  local books, unlinked, guesses = StatsImport.match(self.settings:readSetting(SETTING.BOOKS) or {}, stats_books,
     function(file)
       if not DocSettings:hasSidecarFile(file) then return nil end
       local doc_settings = DocSettings:open(file)
@@ -1094,8 +1094,27 @@ function HardcoverMenu:importReadingHistory()
       return { md5 = doc_settings:readSetting("partial_md5_checksum"),
         summary = type(summary) == "table" and summary.status or nil }
     end)
+  if #guesses > 0 and not review_offered then
+    stats:close()
+    local function resume() self:importReadingHistory(true) end
+    StatusDialogs.confirm {
+      title = _("Review guessed links before importing?"),
+      text = T(_("These links are unconfirmed: %1. Only confirmed links will be imported."), table.concat(guesses, ", ")),
+      ok_text = _("Review guesses"),
+      cancel_text = _("Skip guesses"),
+      ok_callback = function() self:reviewGuessedLinks(nil, resume) end,
+      cancel_callback = resume,
+    }
+    return
+  end
+
+  unlinked = unlinked - #guesses
   local not_linked = unlinked == 1 and _("1 book in KOReader's statistics is not linked to Hardcover and is left out.")
     or unlinked > 1 and T(_("%1 books in KOReader's statistics are not linked to Hardcover and are left out."), tostring(unlinked))
+  if #guesses > 0 then
+    not_linked = (not_linked and (not_linked .. "\n") or "")
+      .. T(_("Skipped unconfirmed links: %1."), table.concat(guesses, ", "))
+  end
   if #books == 0 then
     stats:close()
     StatusDialogs.report(_("No linked books with reading statistics") .. (not_linked and ("\n" .. not_linked) or ""))
@@ -1114,7 +1133,9 @@ function HardcoverMenu:importReadingHistory()
       if type(me) == "table" and tonumber(me.id) then return nil, "account changed" end
       return nil
     end,
-    add = function(book, privacy) return Api:updateUserBook(book.book_id, 2, privacy, book.edition_id, nil, true) end,
+    add = function(book, privacy, status_id)
+      return Api:updateUserBook(book.book_id, status_id, privacy, book.edition_id, nil, true)
+    end,
     make_private = function(user_book)
       -- A nil status omits status_id from the update object.
       return Api:updateUserBookStatus(user_book.id, nil, HARDCOVER.PRIVACY.PRIVATE)
@@ -1139,7 +1160,8 @@ function HardcoverMenu:importReadingHistory()
     end,
   }, { user_id = user_id, granularity = "day", today = os.date("%Y-%m-%d"), tz = Plan.deviceOffset })
 
-  local text = _("Only confirmed links with a usable page count are imported. Adds a progress entry to Hardcover for each day you read, then each book's current page, or its finish date if KOReader has it as finished. Existing progress near a reading date can prevent a page or finish update. This can take a few minutes and can be stopped.")
+  scan.link_note = not_linked
+  local text = _("Imports reading dates and progress for confirmed links. Without a page count, only dates and shelf changes are imported. Finished and on-hold books keep their shelf. New on-hold books are added as Paused. Existing entries are protected. You can stop at any time.")
   if not_linked then text = text .. "\n\n" .. not_linked end
   StatusDialogs.confirm {
     title = #books == 1 and _("Import the reading history of 1 book?")

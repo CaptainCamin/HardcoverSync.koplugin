@@ -228,10 +228,23 @@ return {
     end
     emu:screenNodes()
     emu:expectText("No new reading history to import")
-    emu:expectText("1 book was already up to date.")
-    emu:expectText("Left out Book 2: already read on Hardcover.")
+    emu:expectText("2 books were already up to date.")
+    emu:expectText("Only history before the existing finish")
     for i = before + 1, #calls do assert(calls[i] == "fetch", "the second run sent " .. calls[i]) end
     emu:closeAll()
+
+    -- Unconfirmed guesses can be reviewed or excluded before the import begins.
+    settings:updateBookSetting(files[1], { guessed_book_id = 701 }, true)
+    tapRow("Import reading history from KOReader")
+    emu:expectText("Review guessed links before importing?")
+    tapButton("Skip guesses")
+    emu:pump()
+    emu:screenNodes()
+    emu:expectText("Import the reading history of 1 book?")
+    emu:expectText("Skipped unconfirmed links")
+    tapButton("Cancel")
+    emu:closeAll()
+    settings:updateBookSetting(files[1], { _delete = { "guessed_book_id" } }, true)
 
     -- An ordinary shelf change must not send the previously fetched visibility.
     records[701].status_id = 1

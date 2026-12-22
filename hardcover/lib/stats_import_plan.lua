@@ -175,17 +175,30 @@ local function percent(page, pages)
 end
 
 function Plan.forBook(input)
-  if input.status_id == STATUS.READ then return { skip = "finished on Hardcover" } end
-  if input.status_id == STATUS.DNF then return { skip = "did not finish on Hardcover" } end
-  if input.summary == "abandoned" then return { skip = "abandoned in KOReader" } end
+  local closed = input.status_id == STATUS.READ
+  local history_only = closed or input.status_id == STATUS.DNF or input.summary == "abandoned"
+  local read = input.read
+  local boundary = closed and read and Plan.dayNumber(read.finished_at)
+  if closed and not boundary then return { skip = "unknown finish" } end
   -- Prior reads must not contribute to the page window of a reread.
   local after = Plan.dayNumber(input.after)
   local days = Plan.days(input.rows, input.tz, after)
+  if closed then
+    local first = Plan.dayNumber(read.started_at)
+    local eligible = {}
+    for _, day in ipairs(days) do
+      if day.number < boundary and (not first or day.number >= first) then
+        eligible[#eligible + 1] = day
+      end
+    end
+    days = eligible
+    if #days == 0 then return { skip = "outside finished read" } end
+  end
   if #days == 0 then return { skip = "no reading statistics" } end
   if (input.open_reads or 0) > 1 then return { skip = "several open reads: tidy up on Hardcover first" } end
   -- Direct journal inserts retain only page metadata, not percentage-only positions.
   local pages = tonumber(input.pages)
-  if not pages or pages < 2 then return { skip = "no page count" } end
+  if not pages or pages < 2 then pages = nil end
 
   -- The running max: a backwards jump (a look at the notes, a re-read of a chapter) never lowers it.
   local best = 0
@@ -197,20 +210,19 @@ function Plan.forBook(input)
   -- needs the end reached
   local finished = (input.summary == "complete" and (not after or best >= LOOKS_FINISHED))
     or (input.finish == true and best >= LOOKS_FINISHED)
-  local finish_day
+  local finish_day = days[#days].day
   for _, entry in ipairs(days) do
-    if entry.best >= best then finish_day = entry.day; break end
+    if best > 0 and entry.best >= best then finish_day = entry.day; break end
   end
 
   local steps = {}
-  local read = input.read
   if input.status_id == nil then
-    steps[#steps + 1] = { kind = "add" }
-  elseif input.status_id == STATUS.WANT then
+    steps[#steps + 1] = { kind = "add", status_id = history_only and STATUS.PAUSED or STATUS.READING }
+  elseif not history_only and input.status_id == STATUS.WANT then
     steps[#steps + 1] = { kind = "status", status_id = STATUS.READING }
   end
   local started = read and Plan.dayNumber(read.started_at)
-  if not started or started > days[1].number then
+  if not history_only and (not started or started > days[1].number) then
     steps[#steps + 1] = { kind = "start", date = days[1].day }
   end
 
@@ -223,12 +235,14 @@ function Plan.forBook(input)
   local stamp_offset = offsetAt(tz, days[#days].number * DAY + EVENING)
   local function stamp(number) return number * DAY + EVENING - stamp_offset end
   local cutoff = Plan.dayNumber(input.cutoff)
-  local remote_times = {}
+  local remote_times, remote_dates, existing = {}, {}, {}
   local earliest
   for _, row in ipairs(input.remote_rows or {}) do
     local seconds = isoSeconds(row.action_at)
     if seconds then
       remote_times[#remote_times + 1] = seconds
+      existing[seconds] = true
+      remote_dates[seconds] = Plan.dayNumber(row.journal_date)
       local number = localDay(seconds, tz)
       -- an earlier read's rows say nothing about where this read's syncing began
       if not after or number > after then earliest = earliest and math.min(earliest, number) or number end
@@ -244,15 +258,18 @@ function Plan.forBook(input)
   if not cutoff then cutoff = earliest or today end
   -- History is sent for days before the cutoff, and before the finish day (the finish covers it).
   local limit = cutoff or math.huge
-  if finished then limit = math.min(limit, Plan.dayNumber(finish_day)) end
+  if finished and not history_only then limit = math.min(limit, Plan.dayNumber(finish_day)) end
 
   -- History: the last reading day of each period, where the running max went up.
   local granularity = input.granularity or "week"
   local since = Plan.dayNumber(input.since) or -math.huge
   local current = today and periodKey(today, granularity)
   local last_of_period = {}
+  local past_cutoff = false
   local order = {}
   for _, entry in ipairs(days) do
+    if pages and cutoff and entry.number >= cutoff and entry.number < (today or math.huge)
+        and entry.best > 0 and not nearRemote(stamp(entry.number)) then past_cutoff = true end
     if entry.number < limit then -- a period running into the limit still sends its earlier days
       local key = periodKey(entry.number, granularity)
       if not last_of_period[key] then order[#order + 1] = key end
@@ -260,18 +277,18 @@ function Plan.forBook(input)
     end
   end
   local function position(fraction)
-    if fraction <= 0 then return 0 end
+    if not pages or fraction <= 0 then return 0 end
     return math.min(mapPage(fraction, pages), pages - 1)
   end
 
   -- Page and finish mutations also write journal entries. Reserve their slot before
   -- backfilling so a later fetch never mistakes our own backfill for a collision.
   local terminal, terminal_at, terminal_day, collision
-  if finished then
+  if finished and not history_only then
     terminal_day = Plan.dayNumber(finish_day)
     terminal_at = stamp(terminal_day)
     terminal = { kind = "finish", date = finish_day }
-  else
+  elseif pages and not history_only then
     local page = position(best)
     local have = read and tonumber(read.progress_pages) or 0
     if page > have or (input.koreader_wins and page ~= have) then
@@ -282,13 +299,32 @@ function Plan.forBook(input)
     end
   end
   if terminal then
-    collision = nearRemote(terminal_at)
-    for _, seconds in ipairs(remote_times) do
-      if localDay(seconds, tz) == terminal_day then collision = true end
+    -- A finish is a Hardcover calendar date. Prefer its own journal dates to
+    -- guessing from the device zone. A page write instead uses a UTC instant.
+    if terminal.kind == "finish" then
+      for _, seconds in ipairs(remote_times) do
+        local date = remote_dates[seconds]
+        if date == terminal_day or (not date and (math.abs(seconds - terminal_at) < DAY
+            or localDay(seconds, tz) == terminal_day)) then collision = true end
+      end
+    else
+      local function conflicts(at)
+        for _, seconds in ipairs(remote_times) do
+          if math.abs(seconds - at) < DAY or localDay(seconds, tz) == terminal_day then return true end
+        end
+        return false
+      end
+      -- Use the actual last visit if the synthetic evening stamp is too close.
+      if conflicts(terminal_at) then
+        local actual = days[#days].last
+        if conflicts(actual) then collision = true
+        else terminal_at, terminal.action_at = actual, actual end
+      end
     end
   end
 
   local history = {}
+  local nearby = false
   local shown = 0 -- the position the previous period ended on
   for _, key in ipairs(order) do
     local entry = last_of_period[key]
@@ -296,7 +332,9 @@ function Plan.forBook(input)
     if page > shown then
       local action_at = stamp(entry.number)
       local reserved = terminal and (entry.number == terminal_day or math.abs(action_at - terminal_at) < DAY)
-      if entry.number >= since and key ~= current and not reserved and not nearRemote(action_at) then
+      if entry.number >= since and key ~= current and not reserved and nearRemote(action_at) then
+        nearby = true
+      elseif entry.number >= since and key ~= current and not reserved then
         history[#history + 1] = {
           day = entry.day,
           action_at = action_at,
@@ -314,8 +352,17 @@ function Plan.forBook(input)
   return {
     steps = steps,
     collision = collision and terminal.kind or nil,
+    no_pages = not pages,
+    history_only = history_only,
+    existing = existing,
+    ahead = pages and not history_only and not finished and not terminal and read
+      and (tonumber(read.progress_pages) or 0) > position(best),
+    no_position = pages and best == 0,
+    nearby = nearby,
+    past_cutoff = past_cutoff,
+    closed = closed,
     cutoff = cutoff and Plan.dayString(cutoff) or nil,
-    looks_finished = not finished and best >= LOOKS_FINISHED and input.summary ~= "complete",
+    looks_finished = not history_only and not finished and best >= LOOKS_FINISHED and input.summary ~= "complete",
     furthest = best,
   }
 end

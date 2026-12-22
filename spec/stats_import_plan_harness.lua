@@ -191,17 +191,24 @@ check("Want to Read is moved to Currently Reading first", function()
   assert(plan.steps[1].kind == "status" and plan.steps[1].status_id == 2)
 end)
 
-check("Read and Did Not Finish are skipped", function()
-  assert(Plan.forBook(base({ status_id = 3, rows = { stat(0, 10) } })).skip == "finished on Hardcover")
-  assert(Plan.forBook(base({ status_id = 5, rows = { stat(0, 10) } })).skip == "did not finish on Hardcover")
+check("closed shelves get only history within the eligible period", function()
+  local plan = Plan.forBook(base({ status_id = 3, read = { started_at = "2026-01-10", finished_at = "2026-01-19" },
+    rows = { stat(0, 10), stat(7, 20), stat(14, 30), stat(21, 40) } }))
+  assert(#plan.steps == 1 and #step(plan, "history").rows == 1)
+  assert(step(plan, "history").rows[1].day == "2026-01-12")
+  local dnf = Plan.forBook(base({ status_id = 5, rows = { stat(0, 10) } }))
+  assert(#dnf.steps == 1 and step(dnf, "history"))
 end)
 
 check("several open reads are skipped", function()
   assert(Plan.forBook(base({ open_reads = 2, rows = { stat(0, 10) } })).skip:match("several open reads"))
 end)
 
-check("an abandoned book is skipped", function()
-  assert(Plan.forBook(base({ summary = "abandoned", rows = { stat(0, 10) } })).skip == "abandoned in KOReader")
+check("on hold books backfill without resuming them", function()
+  local plan = Plan.forBook(base({ summary = "abandoned", rows = { stat(0, 10) } }))
+  assert(#plan.steps == 1 and step(plan, "history"))
+  local new = Plan.forBook(base({ library = false, summary = "abandoned", rows = { stat(0, 10) } }))
+  assert(step(new, "add").status_id == 4 and not step(new, "start"))
 end)
 
 check("no reading statistics is a skip, not an empty plan", function()
@@ -440,10 +447,12 @@ check("past 95% without KOReader's status: flagged, finished only when ticked", 
   assert(step(ticked, "finish").date == "2026-01-12")
 end)
 
-check("no usable page count: no percentage-only rows or other mutations", function()
+check("no usable page count: preserve dates and omit page writes", function()
   for _, pages in ipairs({ false, 0, 1 }) do
     local plan = Plan.forBook(base({ pages = pages, rows = { stat(0, 10), stat(7, 30) } }))
-    assert(plan.skip == "no page count" and not plan.steps)
+    assert(plan.no_pages and step(plan, "start") and not step(plan, "history") and not step(plan, "page"))
+    local done = Plan.forBook(base({ library = false, pages = pages, summary = "complete", rows = { stat(0, 90) } }))
+    assert(step(done, "add") and step(done, "start") and step(done, "finish"))
   end
 end)
 
@@ -493,6 +502,20 @@ check("steps come in order: add, start, history, then page or finish", function(
   local kinds = {}
   for _, s in ipairs(plan.steps) do kinds[#kinds + 1] = s.kind end
   assert(table.concat(kinds, ",") == "add,start,history,finish", table.concat(kinds, ","))
+end)
+
+check("Hardcover calendar dates distinguish adjacent finishes from collisions", function()
+  local input = base({ summary = "complete", rows = { stat(7, 100) },
+    remote_rows = { { action_at = "2026-01-12T02:00:00Z", journal_date = "2026-01-11" } } })
+  assert(step(Plan.forBook(input), "finish"))
+  input.remote_rows[1].journal_date = "2026-01-12"
+  assert(Plan.forBook(input).collision == "finish")
+end)
+
+check("a genuine visit can clear a collision with the default stamp", function()
+  local plan = Plan.forBook(base({ rows = { stat(7, 50) },
+    remote_rows = { { action_at = "2026-01-11T09:30:00Z" } } }))
+  assert(step(plan, "page").action_at == (MONDAY + 7) * DAY + 21 * 3600 - TZ)
 end)
 
 r.finish()

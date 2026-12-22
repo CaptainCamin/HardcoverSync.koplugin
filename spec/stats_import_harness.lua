@@ -98,10 +98,10 @@ local function hardcover()
       return { user_book = hc.records[book_id] or false, progress = progress }
     end,
     privacy = function() return 1 end,
-    add = function(book)
+    add = function(book, _privacy, status_id)
       if not write() then return nil end
       hc.imported[book.book_id] = true
-      read(record(book.book_id, 2), "2026-12-20", nil) -- Hardcover starts the read today
+      read(record(book.book_id, status_id or 2), "2026-12-20", nil) -- Hardcover starts the read today
       return true
     end,
     status = function(ub)
@@ -308,8 +308,7 @@ check("run again after it finished: every book is up to date and nothing is sent
   run(StatsImport.new(books(), hc.deps, OPTIONS))
   local before = hc.requests
   local again = run(StatsImport.new(books(), hc.deps, OPTIONS))
-  assert(#again.imported == 0 and #again.current == 1 and #again.skipped == 1, #again.current .. " current")
-  assert(again.skipped[1].reason == "finished on Hardcover")
+  assert(#again.imported == 0 and #again.current == 2, #again.current .. " current")
   local text = StatsImport.summary(again, identity, template)
   assert(text:find("^No new reading history to import\n"), text)
   assert(hc.requests - before == 2, (hc.requests - before) .. " requests") -- one look at each book
@@ -559,7 +558,7 @@ check("an unconfirmed private update cannot send history", function()
   local scan = run(StatsImport.new({ book(1) }, hc.deps, OPTIONS))
   StatsImport.choosePrivacy(scan, "private")
   run(scan)
-  assert(#scan.failed == 1 and not hc.entries[1] and #ub.user_book_reads == 0)
+  assert(scan.skipped[1].reason == "private not confirmed" and not hc.entries[1] and #ub.user_book_reads == 0)
 end)
 
 check("guesses must be confirmed before matching statistics", function()
@@ -611,6 +610,88 @@ check("a partially acknowledged batch is not reported as a completed import", fu
   hc.deps.history = function() return 1 end
   local scan = run(StatsImport.new({ book(1) }, hc.deps, OPTIONS))
   assert(#scan.partial == 1 and #scan.uncertain == 1 and #scan.imported == 0)
+end)
+
+check("new books without pages keep start and finish dates", function()
+  local hc = hardcover()
+  hc.visits[1] = stat(stat({}, 0, 20), 7, 90)
+  local add = hc.deps.add
+  hc.deps.add = function(...)
+    add(...)
+    hc.records[1].user_book_reads[1].edition.pages = nil
+    return true
+  end
+  local b = book(1, nil, { summary = "complete" })
+  b.pages = nil
+  local scan = run(StatsImport.new({ b }, hc.deps, OPTIONS))
+  local rd = hc.records[1].user_book_reads[1]
+  assert(rd.started_at == "2026-01-05" and rd.finished_at == "2026-01-12")
+  assert(not hc.history_requests and StatsImport.summary(scan, identity, template):find("no usable page count"))
+end)
+
+check("private confirmation can lag several polls without another write", function()
+  local hc = hardcover()
+  local ub = hc.record(1, 2)
+  ub.privacy_setting_id = nil
+  hc.visits[1] = stat({}, 0, 50)
+  local updates = 0
+  hc.deps.make_private = function() updates = updates + 1; return { privacy_setting_id = 3 } end
+  local scan = run(StatsImport.new({ book(1) }, hc.deps, OPTIONS))
+  StatsImport.choosePrivacy(scan, "private")
+  run(scan, 6)
+  assert(updates == 1 and not StatsImport.done(scan))
+  ub.privacy_setting_id = 3
+  run(scan)
+  assert(#scan.imported == 1 and updates == 1)
+end)
+
+check("retry only missing history after checking for delayed writes", function()
+  local hc = hardcover()
+  hc.visits[1] = stat(stat(stat({}, 0, 10), 7, 20), 14, 50)
+  local history, requests, missing = hc.deps.history
+  hc.deps.history = function(b, edition, privacy, rows)
+    if not requests then
+      requests, missing = hc.requests, rows[2].action_at
+      return history(b, edition, privacy, { rows[1] }), { [rows[1].action_at] = true }
+    end
+    assert(hc.requests >= requests + 10 and #rows == 1 and rows[1].action_at == missing)
+    return history(b, edition, privacy, rows)
+  end
+  local scan = run(StatsImport.new({ book(1) }, hc.deps, OPTIONS))
+  assert(#scan.imported == 1 and #hc.entries[1] == 3 and hc.history_requests == 2)
+end)
+
+check("closed read backfill leaves the latest finish and shelf untouched", function()
+  local hc = hardcover()
+  local ub = hc.record(1, 3)
+  local rd = hc.read(ub, "2026-01-05", 200)
+  rd.finished_at = "2026-01-19"
+  hc.visits[1] = stat(stat(stat({}, 0, 10), 7, 20), 14, 100)
+  local scan = run(StatsImport.new({ book(1) }, hc.deps, OPTIONS))
+  assert(#hc.entries[1] == 2 and rd.finished_at == "2026-01-19" and ub.status_id == 3)
+  assert(#scan.imported == 1 and #ub.user_book_reads == 1 and rd.progress_pages == 200)
+end)
+
+check("a late journal response prevents a duplicate retry", function()
+  local hc = hardcover()
+  hc.visits[1] = stat(stat({}, 0, 10), 7, 50)
+  local history = hc.deps.history
+  hc.deps.history = function(...)
+    history(...)
+    return nil
+  end
+  local scan = run(StatsImport.new({ book(1) }, hc.deps, OPTIONS))
+  assert(#scan.imported == 1 and hc.history_requests == 1 and #scan.uncertain == 0)
+end)
+
+check("on-hold books enter Paused without advancing an existing shelf", function()
+  local hc = hardcover()
+  hc.visits[1], hc.visits[2] = stat({}, 0, 10), stat({}, 0, 20)
+  hc.record(2, 1)
+  local scan = run(StatsImport.new({ book(1, nil, { summary = "abandoned" }),
+    book(2, nil, { summary = "abandoned" }) }, hc.deps, OPTIONS))
+  assert(hc.records[1].status_id == 4 and hc.records[2].status_id == 1)
+  assert(#scan.imported == 2 and #hc.records[2].user_book_reads == 0 and hc.history_requests == 2)
 end)
 
 r.finish()

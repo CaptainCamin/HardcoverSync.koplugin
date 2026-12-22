@@ -1746,7 +1746,7 @@ function HardcoverApi:getImportState(book_id, user_id)
         user_books(where: { book_id: { _eq: $book }, user_id: { _eq: $user } }) { ...UserBookParts }
         reading_journals(where: { book_id: { _eq: $book }, user_id: { _eq: $user },
           event: { _eq: "progress_updated" } }, order_by: { id: asc }, limit: 100, offset: $offset) {
-          action_at
+          action_at journal_date
         }
       }
     ]] .. user_book_fragment, { book = book_id, user = user_id, offset = #times })
@@ -1754,7 +1754,10 @@ function HardcoverApi:getImportState(book_id, user_id)
       return nil, err or { error = "no_response" }
     end
     record = result.user_books[1] or false
-    for _, row in ipairs(result.reading_journals) do times[#times + 1] = row.action_at end
+    for _, row in ipairs(result.reading_journals) do
+      if type(row.action_at) ~= "string" then return nil, { error = "missing journal time" } end
+      times[#times + 1] = row
+    end
   until #result.reading_journals < 100
   return { user_book = record, progress = times }
 end
@@ -1785,12 +1788,15 @@ function HardcoverApi:addProgressEntries(book_id, edition_id, privacy_setting_id
   local result, err = self:query("mutation (" .. table.concat(declarations, ", ") .. ") {\n"
     .. table.concat(selections, "\n") .. "\n}", variables)
   if not result then return nil, err end
-  local written = 0
+  local written, acknowledged = 0, {}
   for index = 1, #rows do
     local answer = result["e" .. index]
-    if answer and answer.reading_journal and answer.reading_journal.id then written = written + 1 end
+    if answer and answer.reading_journal and answer.reading_journal.id then
+      written = written + 1
+      acknowledged[rows[index].action_at] = true
+    end
   end
-  return written
+  return written, acknowledged
 end
 
 -- Change the text of one of your journal entries. Only the text is sent: privacy, tags and page
