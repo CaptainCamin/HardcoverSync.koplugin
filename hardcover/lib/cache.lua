@@ -150,6 +150,7 @@ function Cache:syncPage(filename, mapped_page)
   if book_status.id and (linked_edition or not (current_read and current_read.id)) then
     local book_id = book_status.book_id or self.settings:readBookSetting(filename, "book_id")
     local found, lookup_err = Api:findUserBook(book_id, User:getId())
+    -- The page was mapped before this request. Never enqueue it under a new link.
     if self.settings:getFilePath() ~= filename
       or self.settings:readBookSetting(filename, "edition_id") ~= linked_edition then return end
     if lookup_err ~= nil then
@@ -162,6 +163,18 @@ function Cache:syncPage(filename, mapped_page)
     end
     if self.sync_queue and self.sync_queue.hasPending and self.sync_queue:hasPending(filename) then
       return enqueue()
+    end
+    if current_read and current_read.id and not (found and found.id) then
+      -- Retain the position, but don't recreate a shelf entry removed elsewhere.
+      local queued = enqueue()
+      local entry = self.sync_queue:get(filename)
+      if entry then
+        entry.held, entry.reason = true, "reading_changed"
+        self.sync_queue:persist()
+      end
+      self.state.book_status = { book_id = book_id, not_on_shelf = true }
+      self.settings:clearBookSnapshot(filename, book_id)
+      return queued
     end
     local latest = Book:currentRead(found and found.user_book_reads)
     if current_read and current_read.id and (not latest or latest.id ~= current_read.id or latest.finished_at) then

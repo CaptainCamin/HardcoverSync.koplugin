@@ -509,7 +509,7 @@ function ReadSender.moveEdition(api, opts)
 
   local user_book, book_err = api:updateUserBook(opts.book_id, opts.status_id,
     opts.privacy_setting_id, opts.edition_id)
-  if not (user_book and user_book.id) then return nil, book_err or { completed = false } end
+  if not (user_book and user_book.id) then return nil, book_err or { completed = false }, moved_read end
 
   -- updateRead's answer and the library record both carry the moved read; keep the library
   -- record's full list, with the moved one in it.
@@ -718,7 +718,11 @@ function ReadSender.send(api, entry, action, opts)
   if opts.persist then opts.persist() end
 
   local result, err
-  if action.kind == "read_edition" and needs_library then
+  if needs_library and not hasFields(action) and tonumber(target.edition_id) == tonumber(target_edition) then
+    -- The read already moved. Retrying the shelf must not rewrite its progress.
+    result, err = api:updateUserBook(entry.book_id, user_book.status_id,
+      user_book.privacy_setting_id, target_edition)
+  elseif action.kind == "read_edition" and needs_library then
     result, err = ReadSender.moveEdition(api, {
       read_id = action.read_id, book_id = entry.book_id, edition_id = target_edition,
       fields = fields, page = fields.progress_pages,

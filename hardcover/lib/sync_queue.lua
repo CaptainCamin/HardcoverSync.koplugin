@@ -806,8 +806,8 @@ function SyncQueue:applyPending(filepath, book_status)
       if actions[i].kind == "page" then reread = actions[i].reread; break end
     end
     local read = not reread and Book:currentRead(reads)
-    if read and entry.edition_id and read.edition_id
-      and tostring(entry.edition_id) ~= tostring(read.edition_id) then
+    local cloud_edition = read and (read.edition_id or book_status.edition_id)
+    if cloud_edition and entry.edition_id and tostring(entry.edition_id) ~= tostring(cloud_edition) then
       return book_status
     end
     if read then
@@ -1614,6 +1614,11 @@ function SyncQueue:_flushEntry(api, filepath, opts, prefetched)
     return true
   end
 
+  -- A wait describes only the last successful lookup. A failed retry needs backoff.
+  if entry.waiting_for_edition then
+    entry.waiting_for_edition = nil
+    self:persist()
+  end
   local files = entry.files or {}
   local completed_here = false
   local book_id = entry.book_id
@@ -1883,7 +1888,6 @@ function SyncQueue:_flushEntry(api, filepath, opts, prefetched)
           self:persist()
           return false, "edition"
         end
-        entry.waiting_for_edition = nil
 
         local page_edition_changed = false
         local send_edition
