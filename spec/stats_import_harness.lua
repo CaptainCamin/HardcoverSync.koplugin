@@ -468,4 +468,45 @@ check("stopping after the first write identifies the partial book", function()
   assert(scan.wrote and StatsImport.summary(scan, identity, template):find("Partly imported: Book 1", 1, true))
 end)
 
+check("missing or invalid account privacy prevents library writes", function()
+  local hc = hardcover()
+  hc.visits[1] = stat({}, 0, 50)
+  local attempts = 0
+  hc.deps.privacy = function()
+    attempts = attempts + 1
+    if attempts == 1 then return nil end
+    return 99
+  end
+  local scan = run(StatsImport.new({ book(1) }, hc.deps, OPTIONS))
+  assert(attempts == 2 and not hc.records[1] and not scan.wrote and #scan.failed == 1)
+end)
+
+check("a recovered account lookup passes the verified setting into the insert", function()
+  local hc = hardcover()
+  hc.visits[1] = stat({}, 0, 50)
+  local attempts, add = 0, hc.deps.add
+  hc.deps.privacy = function()
+    attempts = attempts + 1
+    if attempts == 1 then return nil end
+    return "2"
+  end
+  hc.deps.add = function(b, privacy)
+    assert(privacy == 2 and attempts == 2)
+    return add(b)
+  end
+  local scan = run(StatsImport.new({ book(1) }, hc.deps, OPTIONS))
+  assert(#scan.imported == 1 and hc.privacy == 3)
+end)
+
+check("missing book privacy never falls back to a public account", function()
+  local hc = hardcover()
+  local ub = hc.record(1, 2)
+  ub.privacy_setting_id = nil
+  hc.read(ub, "2026-01-05", nil)
+  hc.visits[1] = stat({}, 0, 50)
+  hc.deps.privacy = function() error("unexpected account lookup") end
+  local scan = run(StatsImport.new({ book(1) }, hc.deps, OPTIONS))
+  assert(not scan.wrote and #scan.failed == 1 and not hc.entries[1])
+end)
+
 r.finish()

@@ -12,6 +12,7 @@
 
 local Plan = require("hardcover/lib/stats_import_plan")
 
+local PRIVACY = require("hardcover/lib/constants/hardcover").PRIVACY
 local StatsImport = {}
 
 -- Seconds between steps. A step is two requests or more (a look, then a write) and Hardcover
@@ -78,7 +79,7 @@ end
 --   fetch(book_id)                { user_book = record or false, progress = { action_at, ... } },
 --                                 or nil when Hardcover could not be asked
 --   privacy()                     the account's default privacy, for books not in the library
---   add(book)                     add to the library as Currently Reading
+--   add(book, privacy_setting_id) add to the library as Currently Reading
 --   status(user_book)             move Want to Read to Currently Reading
 --   add_read(user_book, date)     a new read started on `date`
 --   start(read, date)             set the read's start
@@ -193,9 +194,19 @@ function StatsImport.step(scan)
 
   local edition_id = read and tonumber(read.edition_id) or user_book and tonumber(user_book.edition_id)
     or book.edition_id
+  -- An existing book can be more private than the account default. Never substitute
+  -- one for the other. Unknown settings follow the normal retry and failure path.
+  local privacy
+  if user_book then
+    privacy = tonumber(user_book.privacy_setting_id)
+  elseif step.kind == "add" then
+    privacy = tonumber(deps.privacy())
+  end
   local ok
-  if step.kind == "add" then
-    ok = deps.add(book)
+  if privacy ~= PRIVACY.PUBLIC and privacy ~= PRIVACY.FOLLOWS and privacy ~= PRIVACY.PRIVATE then
+    ok = false
+  elseif step.kind == "add" then
+    ok = deps.add(book, privacy)
   elseif step.kind == "status" then
     ok = deps.status(user_book)
   elseif step.kind == "start" then
@@ -206,7 +217,6 @@ function StatsImport.step(scan)
       ok = deps.add_read(user_book, step.date)
     end
   elseif step.kind == "history" then
-    local privacy = user_book and tonumber(user_book.privacy_setting_id) or deps.privacy()
     local written = deps.history(book, edition_id, privacy, Plan.chunks(step.rows, StatsImport.CHUNK)[1])
     ok = written and written > 0
   elseif step.kind == "page" then

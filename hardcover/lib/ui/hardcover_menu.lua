@@ -1103,18 +1103,17 @@ function HardcoverMenu:importReadingHistory()
   end
 
   local user_id = User:getId()
-  local privacy
   local scan = StatsImport.new(books, {
     visits = function(ids) return stats:visits(ids) end,
     fetch = function(book_id) return Api:getImportState(book_id, user_id) end,
     privacy = function()
-      if not privacy then
-        local me = Api:me()
-        privacy = me and tonumber(me.account_privacy_setting_id) or 1
+      local me = Api:me()
+      if type(me) == "table" and tonumber(me.id) and tonumber(me.id) == tonumber(user_id) then
+        return tonumber(me.account_privacy_setting_id)
       end
-      return privacy
+      return nil
     end,
-    add = function(book) return Api:updateUserBook(book.book_id, 2, nil, book.edition_id, nil, true) end,
+    add = function(book, privacy) return Api:updateUserBook(book.book_id, 2, privacy, book.edition_id, nil, true) end,
     status = function(user_book) return Api:updateUserBookStatus(user_book.id, 2, user_book.privacy_setting_id) end,
     add_read = function(user_book, date) return Api:addRead(user_book.id, { started_at = date }) end,
     start = function(read, date) return Api:updateRead(read.id, { started_at = date }) end,

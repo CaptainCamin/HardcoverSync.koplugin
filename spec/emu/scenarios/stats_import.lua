@@ -83,12 +83,13 @@ return {
       for _, e in ipairs(entries[book_id] or {}) do times[#times + 1] = e end
       return { user_book = records[book_id] or false, progress = times }
     end
-    Api.me = function() return { id = fixtures.USER_ID, account_privacy_setting_id = 1 } end
-    Api.updateUserBook = function(_, book_id, status_id, _privacy, edition_id, _at, imported)
+    Api.me = function() return { id = fixtures.USER_ID, account_privacy_setting_id = 3 } end
+    Api.updateUserBook = function(_, book_id, status_id, privacy, edition_id, _at, imported)
+      assert(privacy == 3, "missing private account setting")
       note(imported and "add imported" or "add")
       next_id = next_id + 1
       records[book_id] = { id = next_id, book_id = book_id, status_id = status_id, edition_id = edition_id,
-        privacy_setting_id = 1, user_book_reads = { { id = next_id + 500, started_at = os.date("%Y-%m-%d"),
+        privacy_setting_id = privacy, user_book_reads = { { id = next_id + 500, started_at = os.date("%Y-%m-%d"),
           edition_id = edition_id, edition = { pages = 200 } } } }
       return records[book_id]
     end
@@ -104,7 +105,8 @@ return {
       if fields.finished_at then ub.status_id = 3 end
       return ub
     end
-    Api.addProgressEntries = function(_, book_id, _edition_id, _privacy, rows)
+    Api.addProgressEntries = function(_, book_id, _edition_id, privacy, rows)
+      assert(privacy == 3, "missing private book setting")
       note("history")
       entries[book_id] = entries[book_id] or {}
       for _, row in ipairs(rows) do
