@@ -1299,6 +1299,7 @@ check("a library update that did not land is retried without losing the read", f
   assert(api.records[7].edition_id == 7, "the failed library update changed the record")
   assert(q:flush(api, { user_id = 1 }) == true)
   assert(api.records[7].edition_id == 8, "the library update was not retried")
+  assert(#api.calls == 3 and api.calls[3].op == "updateUserBook", "the retry rewrote the read")
   assert(#q:readActions(7) == 0)
 end)
 
@@ -1423,12 +1424,20 @@ check("queued progress waits for the file's edition choice", function()
     end,
   } }
   q:enqueuePage(file, { book_id = 7, mapped_page = 649, edition_id = 7, pages = 657 })
+  current.edition_id = nil
+  q:applyPending(file, api.records[7])
+  assert(current.edition_id == nil and current.progress_pages == 40, "shelf edition was ignored")
+  current.edition_id = 8
   q:applyPending(file, api.records[7])
   assert(current.edition_id == 8 and current.progress_pages == 40, "queued pages hid the mismatch")
   assert(not q:flush(api, opts) and #api.calls == 0, "the mismatched page was sent")
   assert(snapshot == state.book_status and q:waitingCounts(1).waiting == 1)
   assert(not q:flush(api, opts) and #api.calls == 0, "deferring the choice sent the page")
   linked_id = 8
+  local lookup = api.findUserBook
+  api.findUserBook = function() return nil, { completed = false } end
+  assert(not q:flush(api, opts) and q:waitingCounts(1).failed == 1)
+  api.findUserBook = lookup
   assert(q:flush(api, opts))
   assert(#api.calls == 1 and api.calls[1].edition_id == 8 and api.calls[1].page == 790)
 end)

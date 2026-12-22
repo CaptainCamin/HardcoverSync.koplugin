@@ -286,4 +286,23 @@ check("choosing KOReader's edition moves the current read using the confirmed pa
   assert(store.edition_id == 10 and h.state.book_status.user_book_reads[1].progress_pages == 90)
 end)
 
+check("a failed shelf move leaves a durable edition retry without a page write", function()
+  local status = shelvedStatus()
+  status.status_id, status.edition_id = 2, 20
+  local read = status.user_book_reads[1]
+  read.edition_id, read.edition = 20, { pages = 400 }
+  resetApi { updateRead = { user_book_reads = { { id = 77, edition_id = 10, progress_pages = 90 } } } }
+  Api.findUserBook = function() return status end
+  local h, _, queue = newLink { status = status }
+  local retry
+  queue.enqueueReadEdit = function(_, file, payload)
+    assert(file == FILE)
+    retry = payload
+    return {}
+  end
+  assert(h:resolveEditionMismatch(h.ui.document, 7, 10, 20, 77, false))
+  assert(retry.current and retry.target_edition_id == 10 and retry.change.progress_pages == nil)
+  assert(read.progress_pages == 90 and read.edition_id == 10)
+end)
+
 r.finish()

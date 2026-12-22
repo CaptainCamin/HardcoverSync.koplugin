@@ -437,7 +437,8 @@ function HardcoverMenu:showReaderPanel()
       local reads = status.user_book_reads
       local read = Book:currentRead(reads)
       return table.concat({ tostring(status.status_id), tostring(status.rating),
-        tostring(read and read.progress_pages), tostring(read and read.edition_id), tostring(status.edition_id) }, "|")
+        tostring(read and read.finished_at), tostring(read and read.progress_pages),
+        tostring(read and read.edition_id), tostring(status.edition_id) }, "|")
     end
     local before = signature()
     Background.run(function()

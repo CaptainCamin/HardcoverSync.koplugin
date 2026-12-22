@@ -143,6 +143,28 @@ check("direct sync checks the current Hardcover edition before writing progress"
   eq(status.user_book_reads[1].progress_pages, 40)
 end)
 
+check("a removed shelf entry holds the page and clears the stale read", function()
+  local q = KB.newQueue()
+  local cache = newCache(q)
+  local cleared
+  cache.settings.clearBookSnapshot = function(_, file, id) cleared = file == "/b/a.epub" and id == 7 end
+  Api.findUserBook = function() return nil end
+  assert(cache:syncPage("/b/a.epub", 42).queued)
+  assert(cleared and cache.state.book_status.not_on_shelf)
+  assert(q:get(7).held and q:get(7).mapped_page == 42)
+end)
+
+check("a link change during lookup never queues old edition units", function()
+  local q = KB.newQueue()
+  local cache = newCache(q)
+  Api.findUserBook = function()
+    cache.settings.readBookSetting = function() return 8 end
+    return nil, { completed = false }
+  end
+  cache:syncPage("/b/a.epub", 42)
+  assert(not q:hasPending())
+end)
+
 check("online but the request fails: syncPage queues instead of losing the page", function()
   local q = KB.newQueue()
   Api.findUserBook = function() return reading(7, 10) end

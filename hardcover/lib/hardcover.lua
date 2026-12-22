@@ -246,11 +246,24 @@ function Hardcover:resolveEditionMismatch(document, book_id, linked_id, cloud_id
       end
       page = ReadHistory.convertPage(page, cloud_pages, local_pages)
     end
-    local moved = ReadSender.moveEdition(Api, {
+    local moved, _, moved_read = ReadSender.moveEdition(Api, {
       read_id = read.id, book_id = book_id, edition_id = linked_id, fields = {}, page = page,
       status_id = status.status_id, privacy_setting_id = status.privacy_setting_id,
       filename = file, cache = self.cache,
     })
+    if not moved and moved_read then
+      -- The read is confirmed. Keep only the outstanding shelf change for replay.
+      local entry = queue:enqueueReadEdit(file, {
+        kind = "read_edition", current = true, user_id = user_id, book_id = book_id,
+        user_book_id = status.id, read_id = read.id, target_edition_id = linked_id,
+        base = { edition_id = linked_id }, change = { edition_id = linked_id },
+        new_pages = local_pages, edition_format = self.settings:readBookSetting(file, "edition_format"),
+      })
+      if not entry then return false end
+      read.edition_id, read.progress_pages, read.edition = linked_id, page, moved_read.edition
+      self.cache:saveSnapshot(file, status)
+      return true
+    end
     if not moved then return false end
     if same_link() then self.state.book_status = moved end
     return true
