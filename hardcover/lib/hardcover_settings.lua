@@ -266,6 +266,8 @@ local SNAPSHOT_KEYS = {
   "started_at",
   "last_synced_page",
   "read_edition_id",
+  "read_finished_at",
+  "shelf_edition_id",
 }
 -- Set only when a removal completed. A linked file with this marker has no Hardcover
 -- record yet; automatic status writes must not recreate the deleted book.
@@ -284,33 +286,7 @@ function HardcoverSettings:saveBookSnapshot(filename, user_book)
     return
   end
 
-  local reads = user_book.user_book_reads
-  local current_read = Book:currentRead(reads)
-  local config = {
-    user_book_id = user_book.id,
-    status_id = user_book.status_id,
-    privacy_setting_id = user_book.privacy_setting_id,
-    user_rating = snapshotRating(user_book.rating),
-    read_id = current_read and current_read.id,
-    started_at = current_read and current_read.started_at,
-    last_synced_page = current_read and current_read.progress_pages,
-    read_edition_id = current_read and current_read.edition_id,
-  }
-  if user_book.edition_id then
-    config.edition_id = user_book.edition_id
-  end
-  -- a nil value is skipped by updateBookSetting, so name the keys to drop (a read, edition or
-  -- rating that is gone must not live on from the last snapshot)
-  local delete = {}
-  for _, key in ipairs({ "user_rating", "read_id", "started_at", "last_synced_page", "read_edition_id", "edition_id" }) do
-    if config[key] == nil then delete[#delete + 1] = key end
-  end
-  -- A confirmed library record means the file is no longer waiting after a removal.
-  delete[#delete + 1] = REMOVED_KEY
-  config._delete = delete
-  self:updateBookSetting(filename, config)
-  local book_id = user_book.book_id or self:readBookSetting(filename, "book_id")
-  if book_id then self:clearRemovedMarkersFor(book_id) end
+  self:saveShelfSnapshot(filename, user_book)
 end
 
 -- Restore the library status of a confirmed re-add without touching the file's
@@ -328,9 +304,12 @@ function HardcoverSettings:saveShelfSnapshot(filename, user_book)
     started_at = current_read and current_read.started_at,
     last_synced_page = current_read and current_read.progress_pages,
     read_edition_id = current_read and current_read.edition_id,
+    read_finished_at = current_read and current_read.finished_at,
+    shelf_edition_id = user_book.edition_id,
   }
   local delete = {}
-  for _, key in ipairs({ "status_id", "user_rating", "read_id", "started_at", "last_synced_page", "read_edition_id" }) do
+  for _, key in ipairs({ "status_id", "user_rating", "read_id", "started_at", "last_synced_page", "read_edition_id",
+    "read_finished_at", "shelf_edition_id" }) do
     if config[key] == nil then delete[#delete + 1] = key end
   end
   if #delete > 0 then config._delete = delete end
@@ -457,7 +436,7 @@ function HardcoverSettings:bookStatusFromSnapshot(filename)
   local book_status = {
     id = settings.user_book_id,
     book_id = settings.book_id,
-    edition_id = settings.edition_id,
+    edition_id = settings.shelf_edition_id or settings.edition_id,
     status_id = settings.status_id,
     privacy_setting_id = settings.privacy_setting_id,
     rating = tonumber(settings.user_rating),
@@ -467,10 +446,11 @@ function HardcoverSettings:bookStatusFromSnapshot(filename)
   }
 
   if settings.read_id or settings.last_synced_page or settings.started_at then
-    local read_edition = settings.read_edition_id or settings.edition_id
+    local read_edition = settings.read_edition_id or book_status.edition_id
     book_status.user_book_reads = { {
       id = settings.read_id,
       started_at = settings.started_at,
+      finished_at = settings.read_finished_at,
       progress_pages = settings.last_synced_page,
       edition_id = read_edition,
     } }

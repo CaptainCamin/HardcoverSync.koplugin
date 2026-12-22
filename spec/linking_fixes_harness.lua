@@ -225,17 +225,20 @@ check("a silent save with no book open tells nobody", function()
   assert(#seen == 0)
 end)
 
-check("a snapshot with no read or edition drops the old ones", function()
+check("snapshots preserve the local link and track Hardcover's edition separately", function()
   local s = settings(nil)
   local f = "/books/snap.epub"
+  s:updateBookSetting(f, { book_id = 1, edition_id = 3, pages = 657 })
   s:saveBookSnapshot(f, { id = 5, status_id = 2, edition_id = 7,
     user_book_reads = { { id = 11, progress_pages = 50, started_at = "2026-01-01" } } })
-  assert(s:readBookSetting(f, "read_id") == 11 and s:readBookSetting(f, "edition_id") == 7)
+  assert(s:readBookSetting(f, "read_id") == 11 and s:readBookSetting(f, "shelf_edition_id") == 7)
+  assert(s:bookStatusFromSnapshot(f).page_tracking == false)
   s:saveBookSnapshot(f, { id = 5, status_id = 2, user_book_reads = {} })
-  for _, k in ipairs({ "read_id", "started_at", "last_synced_page", "edition_id" }) do
+  for _, k in ipairs({ "read_id", "started_at", "last_synced_page", "shelf_edition_id" }) do
     assert(s:readBookSetting(f, k) == nil, k .. " should be gone")
   end
   assert(s:readBookSetting(f, "user_book_id") == 5)
+  assert(s:readBookSetting(f, "edition_id") == 3 and s:readBookSetting(f, "pages") == 657)
 end)
 
 check("a snapshot keeps the rating, and losing it drops the saved one", function()

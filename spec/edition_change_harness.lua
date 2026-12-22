@@ -58,6 +58,7 @@ end
 
 local Api = real_require("hardcover/lib/hardcover_api")
 local Hardcover = real_require("hardcover/lib/hardcover")
+real_require("hardcover/lib/user").getId = function() return 1 end
 
 local FILE = "/books/a.epub"
 
@@ -93,6 +94,7 @@ local function newLink(opts)
   local queue = {
     entries = opts.queue or {},
   }
+  queue.withFlushLock = real_require("hardcover/lib/offline_queue").withFlushLock
   function queue:get(f) return self.entries[f] end
   function queue:hasPending(f) return self.entries[f] ~= nil end
   function queue:save(f, entry) self.entries[f] = entry; saved.queue_saves = (saved.queue_saves or 0) + 1 end
@@ -101,6 +103,8 @@ local function newLink(opts)
   local settings = {}
   function settings:readBookSetting(_, key) return store[key] end
   function settings:pages() return store.pages end
+  function settings:getLinkedBookId() return store.book_id end
+  function settings:getLinkedEditionId() return store.edition_id end
   function settings:updateBookSetting(_, s)
     for key, value in pairs(s) do
       if key ~= "_delete" then store[key] = value end
@@ -248,6 +252,38 @@ check("pending progress blocks an edition change even without a known page count
 
   assert(h:linkBook(newBook()) == false, "unknown lengths do not bypass pending changes")
   assert(queue:get(FILE).mapped_page == 120, "the page was moved without a page count to move it by")
+end)
+
+check("choosing Hardcover's edition changes the link and leaves the server read alone", function()
+  resetApi()
+  local status = shelvedStatus()
+  status.edition_id = 20
+  status.user_book_reads[1].edition_id = 20
+  Api.findUserBook = function() return status end
+  Api.hydrateBookFromEdition = function() return newBook() end
+  local h, store, queue = newLink { status = status, queue = { [FILE] = { mapped_page = 120 } } }
+  assert(h:resolveEditionMismatch(h.ui.document, 7, 10, 20, 77, true))
+  assert(store.edition_id == 20 and store.pages == 400 and store.edition_format == "Kindle")
+  assert(#calls == 0 and queue:get(FILE).mapped_page == 120)
+end)
+
+check("choosing KOReader's edition moves the current read using the confirmed page count", function()
+  local status = shelvedStatus()
+  status.edition_id = 20
+  local read = status.user_book_reads[1]
+  read.edition_id, read.edition = 20, { pages = 400 }
+  resetApi {
+    updateRead = { user_book_reads = { { id = 77, edition_id = 10, progress_pages = 90 } } },
+    updateUserBook = { id = 5, book_id = 7, edition_id = 10 },
+  }
+  Api.findUserBook = function() return status end
+  local h, store = newLink { status = status }
+  assert(not h:resolveEditionMismatch(h.ui.document, 7, 10, 20, 76, false))
+  assert(#calls == 0, "an outdated prompt moved a different read")
+  assert(h:resolveEditionMismatch(h.ui.document, 7, 10, 20, 77, false))
+  assert(calls[1][1] == "updateRead" and calls[1][3] == 10 and calls[1][4] == 90)
+  assert(calls[2][1] == "updateUserBook" and calls[2][5] == 10)
+  assert(store.edition_id == 10 and h.state.book_status.user_book_reads[1].progress_pages == 90)
 end)
 
 r.finish()

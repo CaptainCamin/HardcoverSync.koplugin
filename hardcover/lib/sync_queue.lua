@@ -296,8 +296,9 @@ function SyncQueue:enqueuePage(filepath, payload)
   -- An abandon is a barrier: a page turned after it must not be sent to the read it removes.
   if entry.abandon_barrier or Actions.hasAbandon(entry) then return entry end
   local at = os.time()
-  Actions.page(entry, payload.mapped_page, at, entry.reread, payload.force_page,
+  local action = Actions.page(entry, payload.mapped_page, at, entry.reread, payload.force_page,
     payload.edition_id, payload.pages)
+  action.file = filepath
   entry.first_page_date = entry.first_page_date or os.date("%Y-%m-%d", at)
   entry.failures = nil
   -- Reading on does not answer a conflict: the unsafe change stays parked, and this page waits
@@ -800,6 +801,10 @@ function SyncQueue:applyPending(filepath, book_status)
       if actions[i].kind == "page" then reread = actions[i].reread; break end
     end
     local read = not reread and Book:currentRead(reads)
+    if read and entry.edition_id and read.edition_id
+      and tostring(entry.edition_id) ~= tostring(read.edition_id) then
+      return book_status
+    end
     if read then
       -- The server may already be ahead (read on another device): never show
       -- the book as further back than the cloud says.
@@ -1165,7 +1170,9 @@ function SyncQueue:waitingCounts(user_id)
     local entry = self:get(key)
     if user_id == nil or SyncQueue.ownedBy(entry, user_id) then
       if not decided[key] then
-        if self:isHeld(entry) then
+        if entry.waiting_for_edition then
+          counts.waiting = counts.waiting + 1
+        elseif self:isHeld(entry) then
           -- a reading whose identity changed waits for a decision; a refusal or a missing
           -- permission is a failed send, not a dependant
           if entry.reason == "reading_changed" then
@@ -1840,6 +1847,23 @@ function SyncQueue:_flushEntry(api, filepath, opts, prefetched)
           self:persist()
           return false, "conflict"
         end
+
+        -- Replay may be the first to learn about an edition changed on Hardcover.
+        -- Hold these pages until the file's link and the current read agree.
+        local file = op.file or entry.file
+        local settings = opts.settings
+        local linked_edition = file and settings and settings.readBookSetting
+          and settings:readBookSetting(file, "edition_id")
+        if not finished and Book:editionMismatch(user_book, linked_edition) then
+          if settings.saveShelfSnapshot then settings:saveShelfSnapshot(file, user_book) end
+          if opts.current_file == file and opts.state then
+            opts.state.book_status = user_book
+          end
+          entry.waiting_for_edition = true
+          self:persist()
+          return false, "edition"
+        end
+        entry.waiting_for_edition = nil
 
         local page_edition_changed = false
         local send_edition

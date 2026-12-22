@@ -195,6 +195,69 @@ function Hardcover:moveEdition(filename, book, edition_id, old_pages)
   return true
 end
 
+-- Recheck the current read before applying a choice. The question can outlive
+-- a change made on another device, or even the file it was opened for.
+function Hardcover:resolveEditionMismatch(document, book_id, linked_id, cloud_id, read_id, use_cloud)
+  local file = document.file
+  local function same_link()
+    return self.ui.document == document and self.settings:getLinkedBookId() == book_id
+      and self.settings:getLinkedEditionId() == linked_id
+  end
+  local queue = self.cache.sync_queue
+  if not same_link() then return false end
+  local reason
+  local done = queue:withFlushLock(false, function()
+    local user_id = User:getId()
+    local status = Api:findUserBook(book_id, user_id)
+    if not same_link() or not (status and status.id) then return false end
+    local read, edition_id = Book:editionMismatch(status, linked_id)
+    self.state.book_status = status
+    self.cache:saveSnapshot(file, status)
+    if not read then return true end
+    if tostring(read.id) ~= tostring(read_id) or tostring(edition_id) ~= tostring(cloud_id) then
+      return false
+    end
+
+    if use_cloud then
+      local edition = Api:hydrateBookFromEdition(cloud_id, user_id)
+      if not same_link() or not edition or tostring(edition.book_id) ~= tostring(book_id)
+        or tostring(edition.edition_id) ~= tostring(cloud_id) then return false end
+      local format = Book:editionFormatName(edition.edition_format, edition.reading_format_id)
+      local update = { edition_id = edition.edition_id, pages = edition.pages, edition_format = format, _delete = {} }
+      for _, key in ipairs({ "pages", "edition_format" }) do
+        if update[key] == nil then update._delete[#update._delete + 1] = key end
+      end
+      self.settings:updateBookSetting(file, update)
+      return true
+    end
+
+    local page = tonumber(read.progress_pages)
+    local local_pages = tonumber(self.settings:pages())
+    local cloud_pages = read.edition and tonumber(read.edition.pages)
+    if page and page > 0 then
+      if not cloud_pages then
+        local edition = Api:hydrateBookFromEdition(cloud_id, user_id)
+        cloud_pages = edition and tonumber(edition.pages)
+      end
+      if not same_link() then return false end
+      if not (local_pages and local_pages > 0 and cloud_pages and cloud_pages > 0) then
+        reason = _("Choose Hardcover’s edition to keep progress when an edition has no page count.")
+        return false
+      end
+      page = ReadHistory.convertPage(page, cloud_pages, local_pages)
+    end
+    local moved = ReadSender.moveEdition(Api, {
+      read_id = read.id, book_id = book_id, edition_id = linked_id, fields = {}, page = page,
+      status_id = status.status_id, privacy_setting_id = status.privacy_setting_id,
+      filename = file, cache = self.cache,
+    })
+    if not moved then return false end
+    if same_link() then self.state.book_status = moved end
+    return true
+  end)
+  return done, reason
+end
+
 -- could be moved to book search model
 function Hardcover:findBookOptions(force_search)
   local props = self.ui.document:getProps()

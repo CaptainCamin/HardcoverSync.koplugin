@@ -128,8 +128,24 @@ check("offline: syncPage queues and reports { queued = true }", function()
   eq(q:get("/b/a.epub").book_id, 7, "queued book")
 end)
 
+check("direct sync checks the current Hardcover edition before writing progress", function()
+  local q = KB.newQueue()
+  local cache = newCache(q)
+  local status = reading(7, 40)
+  status.user_book_reads[1].edition_id = 8
+  User.getId = function() return 1 end
+  Api.findUserBook = function() return status end
+  Api.updatePage = function() error("mismatched progress was sent") end
+  eq(cache:syncPage("/b/a.epub", 649), nil)
+  eq(cache.state.book_status, status)
+  eq(q:hasPending(), false)
+  eq(cache:syncPage("/b/a.epub", 650), nil, "known mismatch stays paused")
+  eq(status.user_book_reads[1].progress_pages, 40)
+end)
+
 check("online but the request fails: syncPage queues instead of losing the page", function()
   local q = KB.newQueue()
+  Api.findUserBook = function() return reading(7, 10) end
   Api.updatePage = function() return nil end
   local result = newCache(q):syncPage("/b/a.epub", 50)
   eq(result.queued, true, "queued flag")

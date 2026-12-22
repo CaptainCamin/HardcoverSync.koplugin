@@ -1405,6 +1405,34 @@ check("keeping a past read's edition converts pages for a moved current read", f
   assert(past.edition_id == 9, "the past read's Hardcover edition was overwritten")
 end)
 
+check("queued progress waits for the file's edition choice", function()
+  local q, api = queue(), fakeApi()
+  local file, linked_id = "/books/7.epub", 7
+  local current = { id = 11, edition_id = 8, progress_pages = 40, edition = { pages = 800 } }
+  api.records[7] = record(7, { current }, 2)
+  api.records[7].edition_id = 8
+  local state, snapshot = {}
+  local opts = { user_id = 1, state = state, current_file = file, settings = {
+    readBookSetting = function(_, path, key)
+      assert(path == file and key == "edition_id")
+      return linked_id
+    end,
+    saveShelfSnapshot = function(_, path, book)
+      assert(path == file)
+      snapshot = book
+    end,
+  } }
+  q:enqueuePage(file, { book_id = 7, mapped_page = 649, edition_id = 7, pages = 657 })
+  q:applyPending(file, api.records[7])
+  assert(current.edition_id == 8 and current.progress_pages == 40, "queued pages hid the mismatch")
+  assert(not q:flush(api, opts) and #api.calls == 0, "the mismatched page was sent")
+  assert(snapshot == state.book_status and q:waitingCounts(1).waiting == 1)
+  assert(not q:flush(api, opts) and #api.calls == 0, "deferring the choice sent the page")
+  linked_id = 8
+  assert(q:flush(api, opts))
+  assert(#api.calls == 1 and api.calls[1].edition_id == 8 and api.calls[1].page == 790)
+end)
+
 check("a page in another edition waits for a decision when it cannot be converted", function()
   local q, api = queue(), fakeApi()
   local current = { id = 11, started_at = "2026-11-16", edition_id = 8, progress_pages = 100 }

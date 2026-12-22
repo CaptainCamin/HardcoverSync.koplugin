@@ -113,8 +113,13 @@ function Cache:queueMeta(filename)
   }
 end
 
+function Cache:editionMismatch(filename, status)
+  return Book:editionMismatch(status or self.state.book_status, self.settings:readBookSetting(filename, "edition_id"))
+end
+
 function Cache:syncPage(filename, mapped_page)
   local book_status = self.state.book_status or {}
+  if self:editionMismatch(filename, book_status) then return end
   local reads = book_status.user_book_reads
   local current_read = Book:currentRead(reads)
   local edition_id = (current_read and current_read.edition_id) or book_status.edition_id
@@ -134,20 +139,36 @@ function Cache:syncPage(filename, mapped_page)
     return enqueue()
   end
 
-  -- Hardcover makes a read itself when a book goes on Currently Reading. Creating a second one
-  -- leaves the journal following the new read while the book keeps showing the old one, so with
-  -- no read in hand ask what is on Hardcover first, and when that cannot be asked, queue.
-  if not (current_read and current_read.id) and book_status.id then
+  -- Check before writing: Hardcover can change the edition from another device.
+  -- This lookup also finds reads Hardcover creates when a book moves to Currently Reading.
+  local linked_edition = self.settings:readBookSetting(filename, "edition_id")
+  if book_status.id and (linked_edition or not (current_read and current_read.id)) then
     local book_id = book_status.book_id or self.settings:readBookSetting(filename, "book_id")
     local found, lookup_err = Api:findUserBook(book_id, User:getId())
+    if self.settings:getFilePath() ~= filename
+      or self.settings:readBookSetting(filename, "edition_id") ~= linked_edition then return end
     if lookup_err ~= nil then
       return enqueue()
     end
-    local server_reads = found and found.user_book_reads
-    local latest = Book:currentRead(server_reads)
+    if self:editionMismatch(filename, found) then
+      self.state.book_status = found
+      self:saveSnapshot(filename, found)
+      return
+    end
+    if self.sync_queue and self.sync_queue.hasPending and self.sync_queue:hasPending(filename) then
+      return enqueue()
+    end
+    local latest = Book:currentRead(found and found.user_book_reads)
+    if current_read and current_read.id and (not latest or latest.id ~= current_read.id or latest.finished_at) then
+      if found and found.id then
+        self.state.book_status = found
+        self:saveSnapshot(filename, found)
+      end
+      return
+    end
     if latest and latest.id and latest.finished_at == nil then
       current_read = latest
-      edition_id = latest.edition_id or edition_id
+      edition_id = latest.edition_id or found.edition_id or edition_id
       started_at = latest.started_at
     end
   end
@@ -173,6 +194,7 @@ end
 -- `edition_page` is the page of the edition. A page typed in is the reader's own say, so
 -- it is sent even if the cloud is further along (the sync would otherwise ask, or skip it).
 function Cache:queuePage(filename, edition_page)
+  if self:editionMismatch(filename) then return end
   local book_status = self.state.book_status or {}
   local reads = book_status.user_book_reads
   local current_read = Book:currentRead(reads)

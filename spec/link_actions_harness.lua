@@ -92,10 +92,78 @@ for _, mode in ipairs({ { "online", true }, { "offline", false } }) do
     ok and type(dialog.on_close) == "function", "no on_close")
 end
 
+-- A linked book without a current read opens its own editions, even if the file
+-- has a translated title that would not find the linked book in a title search.
+local Api = real_require("hardcover/lib/hardcover_api")
+local User = real_require("hardcover/lib/user")
+local Background = real_require("hardcover/lib/background")
+local original_find, original_get_id, original_run = Api.findEditionsAsync, User.getId, Background.run
+local fetched_book, fetched_user, picker, linked, refreshed
+local edition = { book_id = 7, edition_id = 11, language = { language = "Italian" } }
+Api.findEditionsAsync = function(_, book_id, user_id, callback)
+  fetched_book, fetched_user = book_id, user_id
+  callback({ edition })
+end
+User.getId = function() return 42 end
+Background.run = function(callback) callback() end
+
+local menu = newMenu()
+menu.hardcover = {
+  showLinkBookDialog = function() error("unexpected book search") end,
+  linkBook = function(_, selected) linked = selected; return true end,
+}
+menu.dialog_manager = {
+  buildLoadingSearchDialog = function(_, title, fetch, active, select, search, _, edition_rows)
+    picker = { title = title, active = active, search = search, edition_rows = edition_rows }
+    fetch(function(rows) select(rows[1]) end)
+  end,
+}
+menu:showLinkActions()
+local menu_instance = { updateItems = function() refreshed = true end }
+local change_ok, change_err = pcall(dialog.items[1].callback, menu_instance)
+r.check("Change edition opens the linked book's editions", change_ok and picker
+  and picker.title == "Select edition" and picker.active.edition_id == 10
+  and picker.edition_rows and picker.search == nil and fetched_book == 7 and fetched_user == 42, change_err)
+r.check("Selecting another edition updates the existing link", linked == edition and refreshed == true)
+
+local edit_current
+menu.state.book_status = { id = 70, user_book_reads = { { id = 71 } } }
+menu.dialog_manager.showLinkedReadHistory = function(_, opts) edit_current = opts.edit_current end
+dialog.items[1].callback(menu_instance)
+r.check("Change edition with a current read still opens its editor", edit_current == true)
+
+Api.findEditionsAsync, User.getId, Background.run = original_find, original_get_id, original_run
+
+-- The filled action is the default. Deferring leaves the mismatch available
+-- from the reader without repeating the automatic question on this opening.
+package.preload["hardcover/lib/ui/picker"] = function()
+  return { new = function(opts) dialog = opts; return opts end }
+end
+local edition_menu = newMenu()
+edition_menu.ui = { document = { file = "/books/a.epub" } }
+edition_menu.cache = {
+  editionMismatch = function() return { id = 71, edition = { pages = 800 } }, 11 end,
+}
+local picked
+edition_menu.hardcover = {
+  resolveEditionMismatch = function(_, _, _, _, _, _, use_cloud) picked = use_cloud; return true end,
+}
+Background.run = function(callback) callback() end
+r.check("An edition mismatch opens a choice with Hardcover as the default",
+  edition_menu:maybeAskEdition() and dialog.rows[1].primary == true
+    and dialog.rows[1].text:match("800 pages") and #dialog.rows == 3)
+dialog.rows[3].callback()
+dialog = nil
+r.check("Decide later keeps the mismatch and suppresses the automatic prompt",
+  edition_menu:maybeAskEdition() and dialog == nil and picked == nil)
+r.check("The reader can reopen the edition choice", edition_menu:maybeAskEdition(true) and dialog ~= nil)
+dialog.rows[1].callback()
+r.check("The primary choice uses Hardcover's edition", picked == true)
+Background.run = original_run
+
 -- Unlink only forgets the link on this device: a confirm, then a local settings write.
 -- It must work with no connection and must not call the API.
 online = false
-local Api = real_require("hardcover/lib/hardcover_api")
 local api_calls = 0
 for k, v in pairs(Api) do
   if type(v) == "function" then Api[k] = function() api_calls = api_calls + 1 end end
