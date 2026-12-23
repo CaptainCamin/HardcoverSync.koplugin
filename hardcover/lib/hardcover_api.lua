@@ -304,6 +304,51 @@ function HardcoverApi:findBookBySlug(slug, user_id, unique)
   if not books then return nil, err or { completed = false } end
 end
 
+local function sortEditions(rows, preferred)
+  table.sort(rows, function(a, b)
+    if preferred[a.id] ~= preferred[b.id] then return preferred[a.id] == true end
+    local ebook_a, ebook_b = a.reading_format_id == 4, b.reading_format_id == 4
+    if ebook_a ~= ebook_b then return ebook_a end
+    return (a.users_count or 0) > (b.users_count or 0)
+  end)
+end
+
+-- Separate aliases keep each book's results independent. Fetch only the fields
+-- used by offline pickers, including the account's preferred editions.
+function HardcoverApi:findEditionBatch(ids, user_id)
+  local fields = {}
+  for i, id in ipairs(ids) do
+    fields[i] = string.format([[
+      book%d: editions(where: {book_id: {_eq: %d}}, order_by: {users_count: desc_nulls_last}) {
+        id book_id title pages edition_format reading_format_id audio_seconds release_date users_count
+        language { code2 language }
+        publisher { name }
+      }
+    ]], i, id)
+  end
+  local query = [[
+    query ($ids: [Int!]!, $userId: Int!) {
+      user_books(where: {book_id: {_in: $ids}, user_id: {_eq: $userId}}) { edition_id }
+  ]] .. table.concat(fields) .. "}"
+  local data, err = self:query(query, { ids = ids, userId = user_id })
+  if not data then return nil, err end
+  local preferred, results = {}, {}
+  for _, book in ipairs(data.user_books or {}) do
+    if book.edition_id then preferred[book.edition_id] = true end
+  end
+  for i, id in ipairs(ids) do
+    local rows = data["book" .. i]
+    if type(rows) == "table" then
+      sortEditions(rows, preferred)
+      results[id] = _t.map(rows, function(row)
+        row.book = { book_id = row.book_id }
+        return self:normalizedEdition(row)
+      end)
+    end
+  end
+  return results
+end
+
 -- `include_audio` lets the read editor list audiobook editions too; the link picker keeps them
 -- out, as it always has.
 function HardcoverApi:findEditions(book_id, user_id, include_audio)
@@ -346,23 +391,7 @@ function HardcoverApi:findEditions(book_id, user_id, include_audio)
       read_index[read.edition_id] = true
     end
 
-    table.sort(edition_list, function(a, b)
-      -- sort by user reads
-      local read_a = read_index[a.id]
-      local read_b = read_index[b.id]
-
-      if read_a ~= read_b then
-        return read_a == true
-      end
-
-      if a.reading_format_id ~= b.reading_format_id then
-        return a.reading_format_id == 4
-      end
-
-      if a.users_count ~= b.users_count then
-        return a.users_count > b.users_count
-      end
-    end)
+    sortEditions(edition_list, read_index)
   end
 
   return _t.map(edition_list, function(edition)

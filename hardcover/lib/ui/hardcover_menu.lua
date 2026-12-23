@@ -1066,19 +1066,34 @@ function HardcoverMenu:downloadEditions()
   end
   self:runScan({ index = 0, saved = 0 }, {
     heading = _("Downloading editions"),
-    rate = 3, -- findEditions makes up to two requests per book
+    rate = 2, -- one request per batch, leaving room for other sync work
     done = function(scan) return scan.cancelled or scan.index >= #ids or not active() end,
     step = function(scan)
-      scan.index = scan.index + 1
-      local id = ids[scan.index]
-      local cached = store:get(user_id, id)
-      if cached and cached.editions and #cached.editions > 0 then
-        scan.saved = scan.saved + 1
-        return false
+      local batch = {}
+      -- Bound local cache reads too, so Stop stays responsive on large libraries.
+      local last = math.min(scan.index + 25, #ids)
+      while scan.index < last and #batch < 5 do
+        scan.index = scan.index + 1
+        local id = ids[scan.index]
+        local cached = store:get(user_id, id)
+        if cached and cached.editions and #cached.editions > 0 then
+          scan.saved = scan.saved + 1
+        else
+          batch[#batch + 1] = id
+        end
       end
-      local ok, rows = pcall(Api.findEditions, Api, id, user_id, true)
-      if ok and rows and #rows > 0 and active() and store:putEditions(user_id, id, rows) then
-        scan.saved = scan.saved + 1
+      if #batch == 0 then return false end
+      local ok, results, err = pcall(Api.findEditionBatch, Api, batch, user_id)
+      if not ok or not results then
+        if type(err) == "table" and err.status == 429 then scan.cancelled = true end
+        return true
+      end
+      if scan.cancelled or not active() then return true end
+      for _, id in ipairs(batch) do
+        local rows = results[id]
+        if rows and #rows > 0 and store:putEditions(user_id, id, rows) then
+          scan.saved = scan.saved + 1
+        end
       end
       return true
     end,

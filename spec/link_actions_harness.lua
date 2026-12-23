@@ -186,6 +186,7 @@ local upgrade = newMenu()
 local prefs = { books = { a = { book_id = 7 }, b = { book_id = "7" }, c = { book_id = 8 } }, user_id = 42 }
 upgrade.settings.readSetting = function(_, key) return prefs[key] end
 upgrade.settings.updateSetting = function(_, key, value) prefs[key] = value end
+for id = 9, 14 do prefs.books[id] = { book_id = id } end
 local prompt, downloads, saved
 downloads = 0
 notices.confirm = function(opts) assert(not prompt); prompt = opts end
@@ -195,18 +196,21 @@ upgrade.dialog_manager = { read_store = {
     if id == 8 then return { editions = { edition } } end
   end,
   putEditions = function(_, user, id, rows)
-    saved = user == 42 and id == 7 and rows[1] == edition
-    return saved
+    assert(user == 42 and id ~= 8 and rows[1].book_id == id)
+    saved = true
+    return true
   end,
 } }
-Api.findEditions = function(_, id, user, audio)
-  assert(id == 7 and user == 42 and audio)
+Api.findEditionBatch = function(_, ids, user)
+  assert(#ids <= 5 and user == 42)
   downloads = downloads + 1
-  return { edition }
+  local results = {}
+  for _, id in ipairs(ids) do results[id] = { { book_id = id } } end
+  return results
 end
 upgrade.runScan = function(_, scan, opts)
   while not opts.done(scan) do opts.step(scan) end
-  assert(scan.saved == 2)
+  assert(scan.saved == 8)
 end
 upgrade:offerOfflineEditions()
 upgrade:offerOfflineEditions()
@@ -218,7 +222,7 @@ r.check("Offline acceptance waits for reconnect", downloads == 0 and prefs.offli
 online = true
 upgrade:resumeEditionDownload()
 upgrade:resumeEditionDownload()
-r.check("Download skips duplicate links and cached editions", saved and downloads == 1)
+r.check("Download skips duplicate links and cached editions", saved and downloads == 2)
 prompt, prefs = nil, {}
 upgrade:offerOfflineEditions()
 r.check("New installations skip the upgrade notice", not prompt)
