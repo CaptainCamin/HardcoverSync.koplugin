@@ -190,4 +190,18 @@ r.check("retry shows OAuth descriptions and string error codes",
   and SD.describe({ status = 403, errors = { "unsupported_operation" } }) == "unsupported_operation"
   and SD.describe({ status = 403, errors = { { message = "Unknown field" } } }) == "Unknown field")
 
+r.check("sign-in and permission failures have different remedies",
+  SD.describe({ status = 401 }):find("sign in again", 1, true)
+  and SD.describe({ status = 403 }):find("permissions", 1, true))
+r.check("rate limits include the server's requested wait",
+  SD.describe({ status = 429, retry_after = 30 }):find("30 seconds", 1, true)
+  and SD.describe({ status = 503, retry_after = 1 }):find("one second", 1, true))
+r.check("blank errors do not hide a useful explanation",
+  SD.describe({ message = " ", errors = { "", { message = "Missing permission" } } }) == "Missing permission")
+r.check("an unreadable response differs from a missing response",
+  SD.describe({ status = 200 }):find("could not read", 1, true)
+  and SD.describe({ completed = false }):find("internet connection", 1, true))
+r.check("server errors retain the HTTP code",
+  SD.describe({ status = 502 }):find("HTTP 502", 1, true))
+
 r.finish()

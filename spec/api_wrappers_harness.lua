@@ -452,6 +452,17 @@ check("findEditions can include audiobooks, with their length", function()
   assert(editions[1].edition_format == "Audiobook")
 end)
 
+check("book details distinguish a failed request from an empty result", function()
+  local original = Api.query
+  Api.query = function() return nil, { status = 429 } end
+  local detail, err = Api:getBookDetail(7, 1)
+  Api.query = function() return { editions = {} } end
+  local edition, empty = Api:getBookDetail(7, 1, 3)
+  Api.query = original
+  assert(not detail and err.status == 429)
+  assert(not edition and empty.missing)
+end)
+
 check("getBookDetail brings the book's reads in Hardcover's order, and nil off the shelf", function()
   local original = Api.query
   local seen_query

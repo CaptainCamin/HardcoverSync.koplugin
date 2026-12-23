@@ -911,9 +911,9 @@ function HardcoverApi:getBookDetail(book_id, user_id, edition_id)
     variables.bookId = book_id
   end
 
-  local results = self:query(query, variables)
+  local results, err = self:query(query, variables)
   if not results then
-    return nil
+    return nil, err
   end
 
   local row
@@ -924,7 +924,7 @@ function HardcoverApi:getBookDetail(book_id, user_id, edition_id)
   end
 
   if not row then
-    return nil
+    return nil, { missing = true }
   end
 
   return detailOf(row)
