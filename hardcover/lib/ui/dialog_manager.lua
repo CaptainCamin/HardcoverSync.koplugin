@@ -167,7 +167,7 @@ function DialogManager:buildLoadingSearchDialog(title, fetch, active_item, book_
     if not Live.shown(self.search_dialog) then return end
 
     if err or not items then
-      StatusDialogs.retry(err or _("no response"), _("Loading the list"),
+      StatusDialogs.retry(err, _("Loading the list"),
         function()
           self:buildLoadingSearchDialog(title, fetch, active_item, book_callback,
                                         search_callback, search_value, edition_rows)
@@ -232,7 +232,7 @@ function DialogManager:updateSearchResults(search)
       -- Keep the previous rows. Clearing them turns a transient failure into
       -- an empty list, which reads as "no matches" -- a different and wrong
       -- answer to the question the user asked.
-      StatusDialogs.error(_("Search failed. Tap the search field to try again."))
+      StatusDialogs.error(string.format(_("Search failed. %s"), StatusDialogs.describe(err)), 6)
       return
     end
 

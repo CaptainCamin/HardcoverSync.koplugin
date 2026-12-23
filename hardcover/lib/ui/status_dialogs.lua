@@ -113,34 +113,60 @@ end
 -- dropped connection, and the user cannot either. Nothing here claims the failure
 -- was temporary, because for a walled server or a wrong host it is not, and
 -- "temporary" invites a retry that cannot work.
--- Turn whatever a failed call handed back into text a person can read.
---
--- The API reports failure as nil plus an error *table* (for example
--- { completed = false } when there was no connection or the request was
--- cancelled), and tostring() of that prints "table: 0x...". Strings pass
--- through; known shapes get a sentence; anything else a generic one.
+local function hasText(value)
+  return type(value) == "string" and value:find("%S")
+end
+
+local function describeStatus(status)
+  if status == 401 then
+    return _("Hardcover rejected your sign-in. If retrying fails, sign in again.")
+  elseif status == 403 then
+    return _("Hardcover denied access. Check your account permissions.")
+  elseif status == 404 then
+    return _("Hardcover could not find the requested item.")
+  elseif status == 408 or status == 504 then
+    return _("The request to Hardcover timed out. Try again later.")
+  elseif status == 429 then
+    return _("Hardcover received too many requests. Wait before retrying.")
+  elseif status >= 500 then
+    return string.format(_("Hardcover had a server error (HTTP %d). Try again later."), status)
+  elseif status >= 400 then
+    return string.format(_("Hardcover rejected the request (HTTP %d)."), status)
+  end
+  return _("Hardcover sent a response the app could not read.")
+end
+
 function SD.describe(err)
-  if type(err) == "string" and err ~= "" then
-    return err
-  end
+  if hasText(err) then return err end
   if type(err) == "table" then
-    if type(err.message) == "string" then return err.message end
-    -- GraphQL validation and scope failures arrive in a successful HTTP response.
-    -- Show their server message instead of calling them a missing response.
-    local first = type(err.errors) == "table" and err.errors[1]
-    if type(first) == "table" and type(first.message) == "string" then return first.message end
-    if type(first) == "string" and first ~= "" then return first end
-    if err.completed == false then return _("no response from Hardcover") end
-    if err.status then return string.format(_("Hardcover returned an error (%s)"), tostring(err.status)) end
+    if hasText(err.message) then return err.message end
+    -- GraphQL can report a specific failure even with HTTP 200.
+    if type(err.errors) == "table" then
+      for _, entry in ipairs(err.errors) do
+        if type(entry) == "table" then entry = entry.message end
+        if hasText(entry) then return entry end
+      end
+    end
+    local status = tonumber(err.status)
+    if status and status >= 100 and status < 600 then
+      local delay = tonumber(err.retry_after)
+      if (status == 429 or status == 503) and delay and delay > 0 then
+        local problem = status == 429 and _("Hardcover received too many requests.")
+          or _("Hardcover is unavailable.")
+        if delay == 1 then return string.format(_("%s Try again in one second."), problem) end
+        return string.format(_("%s Try again in %s seconds."), problem, tostring(delay))
+      end
+      return describeStatus(status)
+    end
   end
-  return _("no response")
+  return _("No response from Hardcover. Check your internet connection and try again.")
 end
 
 function SD.retry(err, operation_name, retry_callback, cancel_callback)
   return SD.confirm{
-    title = _("Something went wrong"),
+    title = _("Hardcover request failed"),
     text = string.format(
-      _("Could not complete \"%s\": %s Would you like to retry?"),
+      _("Could not complete \"%s\".\n\n%s"),
       tostring(operation_name), SD.describe(err)),
     ok_text = _("Retry"),
     cancel_text = _("Cancel"),

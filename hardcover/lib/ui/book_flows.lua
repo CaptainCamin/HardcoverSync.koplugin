@@ -196,7 +196,7 @@ function Flows:showBookDetail(book_id, edition_id, opts)
 
   local loading = StatusDialogs.loading(_("Loading book details…"))
 
-  Api:getBookDetailAsync(book_id, user_id, edition_id, function(detail)
+  Api:getBookDetailAsync(book_id, user_id, edition_id, function(detail, err)
     StatusDialogs.close(loading)
     if not Live.shown(dialog) then return end
 
@@ -206,7 +206,11 @@ function Flows:showBookDetail(book_id, edition_id, opts)
         return
       end
 
-      StatusDialogs.retry(_("no response"), _("Loading book details"),
+      if type(err) == "table" and err.missing then
+        err = edition_id and _("Hardcover found no matching edition. Check the linked edition.")
+          or _("Hardcover found no matching book. Check the linked book.")
+      end
+      StatusDialogs.retry(err, _("Loading book details"),
         function()
           UIManager:close(dialog)
           self:showBookDetail(book_id, edition_id)
