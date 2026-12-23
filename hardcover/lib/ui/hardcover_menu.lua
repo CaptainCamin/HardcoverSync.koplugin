@@ -1337,6 +1337,7 @@ function HardcoverMenu:reviewGuessedLinks(menu_instance, on_done)
     return
   end
   require("hardcover/lib/ui/guess_review_dialog").show {
+    book_store = self.book_store,
     settings = self.settings,
     on_done = function()
       if on_done then on_done() end
@@ -1353,7 +1354,7 @@ function HardcoverMenu:unlinkBook(menu_instance)
     ok_text = _("Unlink"),
     ok_callback = function()
       self.settings:updateBookSetting(self.ui.document.file,
-        { _delete = { 'book_id', 'edition_id', 'edition_format', 'pages', 'title', 'guessed_book_id' } })
+        { _delete = { 'book_id', 'edition_id', 'edition_format', 'pages', 'title', 'guessed_book_id', 'guess_preview' } })
       menu_instance:updateItems()
     end,
   })

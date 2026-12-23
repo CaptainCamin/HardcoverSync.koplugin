@@ -326,7 +326,7 @@ check("keeping a guessed link restores the book's rating for the file", function
   require("hardcover/lib/ui/guess_review_dialog").show {
     settings = s, on_done = function() done = true end }
   assert(picker_opts, "no guess was offered")
-  picker_opts.rows[1].callback() -- "Right, keep the link"
+  picker_opts.rows[1].callback() -- "Keep link"
   assert(s:readBookSetting(guess, "user_rating") == 5,
     "the kept link did not take the book's rating")
   assert(s:readBookSetting(guess, "guessed_book_id") == nil, "the guess mark stayed")
