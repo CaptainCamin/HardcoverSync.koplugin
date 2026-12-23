@@ -1,10 +1,7 @@
 -- "More in this series": a strip of covers you page through.
 --
--- E-ink has no smooth scrolling, so this is a paged strip rather than a swipeable
--- one: a few covers at a time, with an arrow either side to turn the page. Each
--- cover carries its number in the series, its title and your status on it; the
--- book on screen has a heavier frame and is not tappable; the others open that
--- book.
+-- Horizontal swipes and the heading arrows page through three covers at a time.
+-- The current book has a heavier frame. Tapping another book opens its details.
 --
 -- Turning a page swaps the strip's contents in place and never rebuilds the
 -- screen around it, so the page the reader is on does not jump back to the top.
@@ -16,26 +13,22 @@
 
 local Button = require("ui/widget/button")
 local CenterContainer = require("ui/widget/container/centercontainer")
-local Device = require("device")
 local FrameContainer = require("ui/widget/container/framecontainer")
 local Geom = require("ui/geometry")
 local HorizontalGroup = require("ui/widget/horizontalgroup")
 local GestureRange = require("ui/gesturerange")
 local HorizontalSpan = require("ui/widget/horizontalspan")
 local InputContainer = require("ui/widget/container/inputcontainer")
-local Size = require("ui/size")
-local TextBoxWidget = require("ui/widget/textboxwidget")
+local _ = require("gettext")
 local TextWidget = require("ui/widget/textwidget")
 local VerticalGroup = require("ui/widget/verticalgroup")
 local VerticalSpan = require("ui/widget/verticalspan")
 
 local CoverBox = require("hardcover/lib/ui/cover_box")
-local Shelf = require("hardcover/lib/shelf")
 local TapRow = require("hardcover/lib/ui/tap_row")
 local Theme = require("hardcover/lib/ui/theme")
 local Viewport = require("hardcover/lib/ui/viewport")
 
-local Screen = Device.screen
 
 local SeriesCarousel = {}
 SeriesCarousel.__index = SeriesCarousel
@@ -65,10 +58,8 @@ function SeriesCarousel:build()
   local width = self.width
   local items = self.card.items
 
-  self.arrow_width = math.floor(width * 0.07)
-  local strip_width = width - 2 * self.arrow_width
-  -- at least 20% of the width for each cover, between three and five at a time
-  self.per_page = math.max(3, math.min(5, math.floor(strip_width / (width * 0.20))))
+  self.arrow_width = Theme.TOUCH_MIN
+  self.per_page = 3
   if self.card.loading then
     -- empty covers where the books will be: as many as the strip shows at once (the
     -- dialog's own card is left as it is)
@@ -76,24 +67,13 @@ function SeriesCarousel:build()
     for i = 1, self.per_page do items[i] = { number = " ", title = " " } end
     self.card = setmetatable({ items = items }, { __index = self.card })
   end
-  self.item_width = math.floor(strip_width / self.per_page)
-  self.cover_width = self.item_width - 20
+  self.item_width = math.floor(width / self.per_page)
+  self.cover_width = math.floor(self.item_width * 0.67)
   self.cover_height = math.floor(self.cover_width * 1.5)
   self.text_width = self.item_width - 8
 
   self.number_face = Theme.face("small")
-  self.title_face = Theme.face("label")
-  self.status_face = Theme.face("label")
-
-  -- the height of two lines of title, so every title takes the same room
-  local probe = TextBoxWidget:new {
-    text = "A\\nA",
-    face = self.title_face,
-    width = self.text_width,
-    alignment = "center",
-  }
-  self.title_height = probe:getSize().h
-  probe:free()
+  self.status_face = Theme.face(14)
 
   -- measure one item so the arrows and the padding can match it
   local sample = self:buildItem(items[1])
@@ -102,7 +82,7 @@ function SeriesCarousel:build()
 
   self.paged = #items > self.per_page
   if self.paged then
-    local icon = math.floor(self.arrow_width * 0.6)
+    local icon = math.floor(self.arrow_width * 0.85)
     self.prev = Button:new {
       icon = "chevron.left",
       icon_width = icon,
@@ -126,18 +106,6 @@ function SeriesCarousel:build()
     Viewport.limitButton(self.prev, self.viewport)
     Viewport.limitButton(self.next, self.viewport)
   end
-
-  local function arrow_cell(button)
-    if not button then
-      return HorizontalSpan:new { width = self.arrow_width }
-    end
-    return CenterContainer:new {
-      dimen = Geom:new { w = self.arrow_width, h = self.item_height },
-      button,
-    }
-  end
-  self.left_cell = arrow_cell(self.prev)
-  self.right_cell = arrow_cell(self.next)
 
   self.holder = FrameContainer:new {
     bordersize = 0,
@@ -171,28 +139,44 @@ function SeriesCarousel:build()
     end
   end
 
-  -- the section heading with its firm rule, and the book count at its end
+  -- Reserve the same header height for a loading strip and its replacement.
   self.widget = VerticalGroup:new { align = "left" }
-  table.insert(self.widget, Theme.sectionHeader(self.card.title, width, TextWidget:new {
-    text = self.card.subtitle,
-    face = Theme.face("small"),
-    max_width = width,
-    fgcolor = Theme.secondary(),
-  }))
-  table.insert(self.widget, Theme.span("m"))
+  local controls = HorizontalGroup:new { align = "center" }
+  self.pages = math.ceil(#items / self.per_page)
+  if self.paged then
+    local probe = Theme.mmdText(self.pages .. " / " .. self.pages, "strong", 16)
+    self.counter = CenterContainer:new {
+      dimen = Geom:new { w = probe:getSize().w + Theme.space.s, h = Theme.TOUCH_MIN }, probe,
+    }
+    table.insert(controls, self.prev)
+    table.insert(controls, self.counter)
+    table.insert(controls, self.next)
+  end
+  local room = width - controls:getSize().w - Theme.space.s
+  local name = self.card.title_first and _("Similar books") or self.card.title
+  local title = VerticalGroup:new { align = "left", Theme.mmdText(name, "strong", 20, { width = room }) }
+  if self.card.subtitle then
+    table.insert(title, Theme.mmdText(self.card.subtitle, "text", 13, { width = room, secondary = true }))
+  end
+  local header = HorizontalGroup:new { align = "center", title,
+    Theme.hspan(math.max(0, width - title:getSize().w - controls:getSize().w)), controls }
+  table.insert(self.widget, CenterContainer:new {
+    dimen = Geom:new { w = width, h = Theme.TOUCH_MIN }, header,
+  })
+  table.insert(self.widget, Theme.span("xs"))
   table.insert(self.widget, self.swipe_area)
 end
 
 -- One cover with its number, title and status, as a cell of fixed size.
 function SeriesCarousel:buildItem(item)
-  local thick, thin = Size.border.thick, Size.border.thin
-  -- the book on screen gets the heavy frame; the others get padding in its
-  -- place, so every cover is the same outer size
+  local thick, thin = Theme.px(6), Theme.line.hair
+  -- Grow the picture inside thin borders so all the frames share a baseline.
+  local extra = item.current and 0 or 2 * (thick - thin)
   local box = CoverBox:new {
-    width = self.cover_width,
-    height = self.cover_height,
+    width = self.cover_width + extra,
+    height = self.cover_height + extra,
     border = item.current and thick or thin,
-    padding = item.current and 0 or (thick - thin),
+    padding = 0,
   }
   self.boxes[#self.boxes + 1] = { box = box, url = item.cover and item.cover.url }
 
@@ -205,15 +189,7 @@ function SeriesCarousel:buildItem(item)
     bold = not self.card.title_first,
     max_width = self.text_width,
   }
-  local title = TextBoxWidget:new {
-    text = item.title,
-    face = self.title_face,
-    bold = item.current or self.card.title_first,
-    width = self.text_width,
-    height = self.title_height,
-    height_overflow_show_ellipsis = true,
-    alignment = "center",
-  }
+  local title = Theme.mmdText(item.title, "strong", 15, { width = self.text_width })
   -- a series strip puts the book's number first, then its title; a strip of other
   -- books (card.title_first) puts the bold title first, then the line under it (the author)
   if self.card.title_first then
@@ -225,7 +201,7 @@ function SeriesCarousel:buildItem(item)
   end
   -- a space, not nothing, so a book with no status takes the same room
   table.insert(group, TextWidget:new {
-    text = item.status or " ",
+    text = item.current and _("This book") or item.status or " ",
     face = self.status_face,
     max_width = self.text_width,
   })
@@ -254,29 +230,36 @@ function SeriesCarousel:render()
   self:releaseBoxes()
 
   local items = self.card.items
-  local window = Shelf.carouselWindow(#items, self.per_page, self.first, self.card.current_index)
-  self.first = window.first
-  self.last = window.last
+  -- A short final page leaves room to centre the current volume by overlapping
+  -- one cover at the first page break. Keep the same boundaries in both directions.
+  local current = self.card.current_index or 1
+  local shift = current > 1 and current % self.per_page == 1 and #items % self.per_page ~= 0 and 1 or 0
+  local page = math.floor(((self.first or current) - 1 + shift) / self.per_page) + 1
+  self.page = math.max(1, math.min(self.pages, page))
+  self.first = math.max(1, (self.page - 1) * self.per_page + 1 - shift)
+  self.last = math.min(#items, self.first + self.per_page - 1)
+  if self.counter then
+    self.counter[1]:free()
+    self.counter[1] = Theme.mmdText(self.page .. " / " .. self.pages, "strong", 16)
+  end
 
   local row = HorizontalGroup:new { align = "center" }
   -- the tappable covers on this page, in order (the book on screen is not one)
   self.targets = {}
-  table.insert(row, self.left_cell)
-  for i = window.first, window.last do
+  for i = self.first, self.last do
     local cell = self:buildItem(items[i])
     if not items[i].current and not self.card.loading then self.targets[#self.targets + 1] = cell end
     table.insert(row, cell)
   end
   -- a short page is padded so the strip is always the same width
-  for _ = window.last - window.first + 2, self.per_page do
+  for _ = self.last - self.first + 2, self.per_page do
     table.insert(row, HorizontalSpan:new { width = self.item_width })
   end
-  table.insert(row, self.right_cell)
   self.holder[1] = row
 
   if self.paged then
-    if window.has_prev then self.prev:enable() else self.prev:disable() end
-    if window.has_next then self.next:enable() else self.next:disable() end
+    if self.page > 1 then self.prev:enable() else self.prev:disable() end
+    if self.page < self.pages then self.next:enable() else self.next:disable() end
   end
 
   self:loadCovers()
@@ -284,9 +267,16 @@ end
 
 -- Turn the page: -1 for earlier books, 1 for later ones.
 function SeriesCarousel:turn(direction)
-  self.first = self.first + direction * self.per_page
+  self.first = (self.page - 1 + direction) * self.per_page + 1
   self:render()
-  if self.on_change then self.on_change(function() return self.holder.dimen end) end
+  if self.on_change then
+    self.on_change(function()
+      local d = self.holder.dimen
+      if not (d and d.y) then return end
+      local h = self.widget:getSize().h
+      return { x = d.x, y = d.y + d.h - h, w = self.width, h = h }
+    end)
+  end
 end
 
 -- A swipe: the same as the arrow, except that at either end there is nothing to turn to

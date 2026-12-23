@@ -173,4 +173,48 @@ check("unlinked: the details reopen for the same book, without the button", func
   assert(not m:canChangeEdition(7), "Edition still offered after unlinking")
 end)
 
+check("More acts on the selected library file, never a different open document", function()
+  local m = newManager()
+  local file = "/b.epub"
+  local link = { book_id = 8, edition_id = 20 }
+  local dialog = { detail = { book = { book_id = 8, title = "B" } } }
+  local menu, confirmation, changed
+  m.settings.readSetting = function() return { [file] = link } end
+  m.settings.updateBookSetting = function(_, filename, update)
+    assert(filename == file, "changed the open document")
+    changed = update
+  end
+  m.confirm = function(_, opts) confirmation = opts end
+  m.chooseReadEdition = function(_, context, read, choose)
+    assert(context.book_id == 8 and read.edition_id == 20)
+    choose({ edition_id = 21, pages = 304, edition_format = "Paperback" })
+  end
+  local sheet = real_require("hardcover/lib/ui/components/action_sheet")
+  local show = sheet.show
+  sheet.show = function(opts) menu = opts end
+  m:bookOptions(dialog, 8, file)
+  sheet.show = show
+  assert(not shown and menu.actions[1].label == "Change edition")
+  menu.actions[1].callback()
+  assert(changed.edition_id == 21 and reopened[1] == 8 and reopened[2] == 21)
+  changed = nil
+  assert(menu.actions[2].label == "Unlink from Hardcover")
+  menu.actions[2].callback()
+  assert(confirmation and not changed)
+  link.book_id = 9
+  confirmation.ok_callback()
+  assert(not changed, "a changed link was deleted")
+  link.book_id = 8
+  menu.actions[2].callback()
+  confirmation.ok_callback()
+  assert(changed._delete[1] == "book_id" and reopened[1] == 8 and reopened[2] == nil)
+end)
+
+check("More on the active document reuses the reader's link actions", function()
+  local m = newManager()
+  m.settings.readSetting = function() return { ["/a.epub"] = { book_id = 7 } } end
+  m:bookOptions({}, 7, "/a.epub")
+  assert(shown and shown.on_close)
+end)
+
 r.finish()

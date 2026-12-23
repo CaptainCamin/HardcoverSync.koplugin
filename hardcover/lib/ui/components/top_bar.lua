@@ -49,14 +49,18 @@ function TopBar.new(opts)
   end
   right[#right + 1] = Theme.hspan(m.side - Theme.px(8))
 
+  if opts.center_title then
+    local side = math.max(left:getSize().w, right:getSize().w)
+    left = HorizontalGroup:new { left, Theme.hspan(side - left:getSize().w) }
+    right = HorizontalGroup:new { Theme.hspan(side - right:getSize().w), right }
+  end
   local room = opts.width - left:getSize().w - right:getSize().w - Theme.px(8)
   local title = Theme.mmdText(opts.title, "strong", 25, { width = room })
-  local row = HorizontalGroup:new { align = "center",
-    left,
-    LeftContainer:new { dimen = Geom:new { w = room + Theme.px(8), h = inner_h },
-      HorizontalGroup:new { Theme.hspan(opts.on_back and Theme.px(4) or Theme.px(8)), title } },
-    right,
-  }
+  local slot = Geom:new { w = room + Theme.px(8), h = inner_h }
+  local heading = opts.center_title and CenterContainer:new { dimen = slot, title }
+    or LeftContainer:new { dimen = slot,
+      HorizontalGroup:new { Theme.hspan(opts.on_back and Theme.px(4) or Theme.px(8)), title } }
+  local row = HorizontalGroup:new { align = "center", left, heading, right }
   local bar = VerticalGroup:new { align = "left",
     LeftContainer:new { dimen = Geom:new { w = opts.width, h = inner_h }, row },
     Draw.drawn(opts.width, rule, function(bb, x, y, w, h) bb:paintRect(x, y, w, h, BLACK) end),

@@ -105,7 +105,7 @@ return {
     UIManager:_repaint()
     local at = function(name) return dialog[name].dimen end
     local previous
-    for _, name in ipairs({ "zlibrary_button", "lists_button" }) do
+    for _, name in ipairs({ "lists_button", "zlibrary_button" }) do
       local d = at(name)
       assert(not previous or d.y > previous.y or (d.y == previous.y and d.x > previous.x),
         "Download and Lists are not in reading order")
