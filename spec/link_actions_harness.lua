@@ -228,6 +228,36 @@ prompt, prefs = nil, {}
 upgrade:offerOfflineEditions()
 r.check("New installations skip the upgrade notice", not prompt)
 
+-- A partly cached library can have gaps anywhere, even on repeated runs.
+prefs = { books = {}, user_id = 42 }
+for id = 1, 263 do prefs.books[id] = { book_id = id, title = "Title " .. id, file_language = "en" } end
+upgrade.dialog_manager.read_store.get = function(_, _, id)
+  if id % 32 ~= 0 then return { editions = { edition } } end
+end
+local summary
+notices.report = function(text) summary = text end
+upgrade.runScan = function(_, scan, opts)
+  while not opts.done(scan) do
+    opts.step(scan)
+    if scan.refresh_progress then assert(opts.fraction(scan) == 255 / 263) end
+  end
+  opts.on_finish(scan)
+end
+Api.findEditionBatch = function(_, ids)
+  assert(#ids == 8)
+  for _, id in ipairs(ids) do assert(id % 32 == 0) end
+  return {}
+end
+upgrade:downloadEditions()
+r.check("255/263 reports missing matches by title without suggesting endless retries",
+  summary:find("no matching editions") and summary:find("Title 256") and not summary:find("retry"))
+Api.findEditionBatch = function() return nil, { status = 429 } end
+upgrade:downloadEditions()
+r.check("Rate limits explain why downloads stopped", summary:find("rate limit") and summary:find("retry"))
+Api.findEditionBatch = function() return nil, { status = 503 } end
+upgrade:downloadEditions()
+r.check("Request failures are distinct from missing editions", summary:find("Download failed") and summary:find("retry"))
+
 -- Unlink only forgets the link on this device: a confirm, then a local settings write.
 -- It must work with no connection and must not call the API.
 online = false

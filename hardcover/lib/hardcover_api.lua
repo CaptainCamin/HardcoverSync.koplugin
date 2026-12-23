@@ -332,12 +332,12 @@ function HardcoverApi:findEditionBatch(ids, user_id, languages)
     }
   ]], table.concat(filters, ","))
   local data, err = self:query(query, { ids = ids, userId = user_id })
-  if not data then return nil, err end
+  if not data or type(data.editions) ~= "table" then return nil, err end
   local preferred, results = {}, {}
   for _, book in ipairs(data.user_books or {}) do
     if book.edition_id then preferred[book.edition_id] = true end
   end
-  for _, row in ipairs(data.editions or {}) do
+  for _, row in ipairs(data.editions) do
     local id = row.book_id
     results[id] = results[id] or {}
     table.insert(results[id], row)
