@@ -197,11 +197,7 @@ return {
     added to the open screen: covers with numbers, the current book marked and not
     tappable, the arrows paging, and a tap on a cover opening that book on top.
     ]]
-    local carousel = typical.carousel
-    assert(typical.series_card and carousel, "the series carousel never arrived")
-    for _, expected in ipairs({ "More in Hainish Cycle", "8 books", "#2", "#5" }) do
-      emu:expectText(expected)
-    end
+    assert(typical.series_card and not typical.carousel)
     emu:shot("book_detail_typical")
 
     -- A zero release year is a placeholder from the API, not a year to show.
@@ -233,9 +229,7 @@ return {
     assert(typical.add_button == nil and typical.reviews_button == nil and typical.edition_button == nil,
       "a round action button survived layout A")
 
-    -- Approved follow-up: Reviews comes before About. The heading itself has no absolute geometry
-    -- until painted, so compare against the synopsis text, which is present whether or not it was
-    -- truncated (the Read more button is not a reliable marker).
+    -- The tab bar sits above the synopsis on the initial About panel.
     emu:screenNodes()
     local reviews_node = emu:expectText("Reviews")
     local about_node = emu:expectText("A lone envoy arrives")
@@ -252,8 +246,7 @@ return {
     -- synopsis on a screen of its own
     emu:expectText("Currently Reading")
     emu:expectText("Page 120 of " .. tostring(typical.detail.book.pages))
-    emu:expectText("Since 3 Nov · Paperback")
-    assert(typical.reviews_heading, "no Reviews heading")
+    assert(typical.tabs.reviews, "no Reviews tab")
     local function open_and_close(button, expect, shot)
       emu:screenNodes() -- paint first: a tap range is only real once painted
       local d = button.dimen
@@ -309,10 +302,6 @@ return {
     emu:shot("book_detail_reading_history_saved")
     emu.UIManager:close(history)
     emu:pump()
-    -- saving refreshed the details page, so the strip is a new widget
-    carousel = typical.carousel
-    assert(carousel, "the refreshed page lost its series strip")
-
     if typical.about_more then
       reach(typical.about_more)
       open_and_close(typical.about_more, { "About" }, "book_detail_about_full")
@@ -331,6 +320,13 @@ return {
       open_and_close(typical.all_details, { "All details" }, "book_detail_all_details")
     end
 
+    typical.tabs.related.callback()
+    emu:pump()
+    local carousel = typical.carousel
+    assert(typical.series_card and carousel, "the series carousel never arrived")
+    for _, expected in ipairs({ "More in Hainish Cycle", "8 books", "#4", "#5" }) do
+      emu:expectText(expected)
+    end
     -- the strip is below the first screenful now: scroll to it (taps are only
     -- answered where the page is showing)
     typical.scroll:scrollToRatio(0, 1)
@@ -405,6 +401,8 @@ return {
     that holds it, and there is more on either side.
     ]]
     assert(long.series_card and #long.series_card.items == 24, "the long series did not load")
+    long.tabs.related.callback()
+    emu:pump()
     assert(long.carousel and long.carousel.paged, "the long series is not paged")
     emu:shot("book_detail_series_long")
 
@@ -412,7 +410,7 @@ return {
     local _, series_demo = build_detail(emu, { book_id = 109 })
     emu:pump()
     series_demo.detail.book.description = "A shorter description, so the carousel is on the first screen."
-    series_demo:rebuild()
+    series_demo.tabs.related.callback()
     emu:pump()
     emu:shot("book_detail_series_short_description")
     assert_no_sideways_scroll(series_demo, "the long series carousel")
@@ -437,6 +435,7 @@ return {
     -- The busiest action set must keep its full captions and separate targets,
     -- including on a narrow screen where the actions need more than one row.
     emu:closeAll()
+    fixtures.similar_ids = { 9, 4, 7, 2, 1, 3, 5, 6 }
     local _, all_actions = build_detail(emu, { book_id = 103 })
     local function noop() end
     all_actions.on_open = nil
@@ -449,7 +448,6 @@ return {
     emu:pump()
     emu:shot("book_detail_all_actions")
     assert_no_sideways_scroll(all_actions, "all actions")
-    assert(all_actions.reviews_heading and all_actions.review_button, "no reviews section")
     assert(all_actions.add_button == nil and all_actions.edition_button == nil,
       "a round action button survived layout A")
     local targets = {}
@@ -464,6 +462,33 @@ return {
       targets[#targets + 1] = d
     end
 
+    all_actions.on_open, all_actions.on_more = noop, noop
+    all_actions:rebuild(true)
+    emu:pump()
+    emu:shot("details_about")
+    assert_no_sideways_scroll(all_actions, "linked actions")
+    local status = all_actions.status_text
+    assert(status.text == "Currently Reading" and status:getSize().w <= status.max_width)
+    assert(all_actions.open_button and all_actions.more_button and all_actions.lists_button)
+    assert(not all_actions.find_button and not all_actions.zlibrary_button)
+    local tab = all_actions.tabs.reviews.dimen
+    assert(emu:tap(tab.x + math.floor(tab.w / 2), tab.y + math.floor(tab.h / 2)), "Reviews tab missed the tap")
+    emu:pump()
+    assert(all_actions.reviews_heading and all_actions.review_button, "no reviews section")
+    emu:shot("details_reviews")
+    assert_no_sideways_scroll(all_actions, "Reviews")
+    assert(all_actions.full_review, "missing community preview")
+    all_actions.scroll:scrollToRatio(0, 1)
+    emu:shot("details_reviews_end")
+    all_actions.scroll:scrollToRatio(0, 0)
+    emu:screenNodes()
+    local related = all_actions.tabs.related.dimen
+    assert(emu:tap(related.x + math.floor(related.w / 2), related.y + math.floor(related.h / 2)))
+    emu:pump()
+    assert(all_actions.carousel and all_actions.similar_carousel and not all_actions.full_review)
+    assert_no_sideways_scroll(all_actions, "Related")
+    all_actions.scroll:scrollToRatio(0, 1)
+    emu:shot("details_related_end")
     -- A book with a sync question has one visible way to answer it here: the dotted note and its
     -- Review button, not a round action.
     emu:closeAll()

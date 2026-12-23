@@ -70,6 +70,9 @@ function Flows:showBookDetail(book_id, edition_id, opts)
   dialog = require("hardcover/lib/ui/book_detail_dialog"):new {
     detail = nil,
     loading = true,
+    active_tab = opts.active_tab,
+    on_preview = function(d) self:previewReviews(d, book_id) end,
+    on_more = on_device_file and function(d) self:bookOptions(d, book_id, on_device_file) end or nil,
     -- the details on screen go along, so the reviews can say which book and how it is rated
     on_reviews = function(d)
       self:showReviews(book_id, Reviews.summary(d and d.detail),
@@ -115,7 +118,7 @@ function Flows:showBookDetail(book_id, edition_id, opts)
         return
       end
       UIManager:close(dialog)
-      self:showBookDetail(book_id, edition_id, { refresh = true })
+      self:showBookDetail(book_id, edition_id, { refresh = true, active_tab = dialog.active_tab })
     end,
   }
 
@@ -364,6 +367,73 @@ function Flows:openOnDevice(dialog, file)
   OnDevice.open(self.ui, file)
 end
 
+-- The reader menu operates on the open document. When browsing the library the
+-- selected file can be different, so never redirect those actions to the reader.
+function Flows:bookOptions(dialog, book_id, file)
+  local function linked()
+    local books = self.settings:readSetting("books")
+    local link = books and books[file]
+    if link and link.book_id == book_id then return link end
+    StatusDialogs.info(_("This file is no longer linked to this book."))
+  end
+  if not linked() then return end
+  if self.ui and self.ui.document and self.ui.document.file == file and self:canChangeEdition(book_id) then
+    return self:chooseEdition(dialog, book_id)
+  end
+  local function reopen(edition_id)
+    if not Live.shown(dialog) then return end
+    UIManager:close(dialog)
+    self:showBookDetail(book_id, edition_id, { active_tab = dialog.active_tab })
+  end
+  local function change()
+    local link = linked()
+    if not link then return end
+    local detail = dialog.detail
+    local saved = self.read_store and self.read_store:get(User:getId(), book_id)
+    local context = { book_id = book_id, book = detail.book, reads = detail.reads or (saved and saved.reads), detail = detail,
+      screen = dialog, user_book_id = detail.user_book_id, status_id = detail.status_id, file = file, linked = linked }
+    local projected = self:readHistoryProjection(context)
+    local current = ReadHistory.current(projected)
+    if current and current.pending_reread then
+      self:showReadHistory(dialog)
+      return
+    end
+    if current and not current.finished_at and detail.user_book_id then
+      -- Let the existing editor convert progress and queue the change on Save.
+      local form = self:editRead(context, nil, current)
+      form:pickEdition()
+      return
+    end
+    -- No active read: change the local link without rewriting completed history.
+    self:chooseReadEdition(context, { edition_id = link.edition_id, title = detail.book.title }, function(edition)
+      local id = edition and tonumber(edition.edition_id or edition.id)
+      if not id or not Live.shown(dialog) or not linked() then return end
+      self:applyEditionLink(file, edition, id, book_id)
+      reopen(id)
+    end)
+  end
+  local function unlink()
+    self:confirm {
+      title = _("Unlink this book?"),
+      text = T(_("Disconnect %1 from Hardcover? The file and reading history will be kept."), file),
+      ok_text = _("Unlink"),
+      ok_callback = function()
+        if not linked() then return end
+        self.settings:updateBookSetting(file, { _delete = {
+          "book_id", "edition_id", "edition_format", "pages", "title", "guessed_book_id",
+        } })
+        reopen()
+      end,
+    }
+  end
+  require("hardcover/lib/ui/components/action_sheet").show {
+    title = _("More"), actions = {
+      { label = _("Change edition"), callback = change },
+      { label = _("Unlink from Hardcover"), callback = unlink },
+    },
+  }
+end
+
 function Flows:findOnDevice(dialog)
   local detail = dialog and dialog.detail
   local summary = detail and detail.book and Shelf.detailSummary(detail) or {}
@@ -402,6 +472,39 @@ function Flows:reviewMine(detail, book_id)
   return mine
 end
 
+-- The first page is ordered by likes. Share it with the full screen, including
+-- the raw offset (normalisation can drop rows). Opening About never starts this request.
+function Flows:previewReviews(dialog, book_id)
+  if dialog.preview_loading or dialog.preview_page then return end
+  local store, user_id = self.review_store, User:getId()
+  local saved = store and store:get(user_id, book_id)
+  dialog.preview_rows = saved and saved.reviews
+  dialog.preview_loading = Network.connected()
+  dialog:refreshState(true)
+  if not dialog.preview_loading then return end
+  local session = store and store:begin(user_id, book_id)
+  Api:getReviewsAsync(book_id, Reviews.PAGE_SIZE, 0, function(raw, err)
+    local waiting = dialog.preview_waiter
+    dialog.preview_waiter = nil
+    if user_id ~= User:getId() then return end
+    if waiting then waiting(raw, err) end
+    if not Live.shown(dialog) or dialog.closed then return end
+    dialog.preview_loading = false
+    if raw then
+      local rows = Reviews.normalizeAll(raw)
+      local more = Reviews.hasMore(#raw, Reviews.PAGE_SIZE)
+      local summary = Reviews.summary(dialog.detail)
+      dialog.preview_rows = rows
+      dialog.preview_page = { reviews = rows, more = more, offset = #raw, summary = summary }
+      -- Keep previously cached later pages available offline until the full list is refreshed.
+      if store and (not saved or saved.offset <= #raw) then
+        store:put(user_id, book_id, rows, #raw, more, summary, session)
+      end
+    end
+    if dialog.active_tab == "reviews" then dialog:refreshState(true) end
+  end)
+end
+
 -- Other readers' reviews of a book, opened from its details screen. The top of the page is the
 -- reader's own rating and review, then the community list. Saved pages open immediately, offline
 -- too. Online, replace them with a fresh first page, then save each page the reader asks for.
@@ -412,6 +515,8 @@ function Flows:showReviews(book_id, summary, mine, detail_dialog)
   local store, user_id = self.review_store, User:getId()
   local saved = store and store:get(user_id, book_id)
   local online = Network.connected()
+  local preview = online and detail_dialog and detail_dialog.preview_page
+  if preview then saved = preview end
   if not online and not saved and not mine then
     StatusDialogs.info(_("No reviews saved for this book. Connect and open Reviews to save them."))
     return
@@ -428,7 +533,7 @@ function Flows:showReviews(book_id, summary, mine, detail_dialog)
       callback(nil, true)
       return
     end
-    Api:getReviewsAsync(book_id, limit, offset, function(raw, err)
+    local function receive(raw, err)
       local rows
       if raw then
         rows = Reviews.normalizeAll(raw)
@@ -470,7 +575,13 @@ function Flows:showReviews(book_id, summary, mine, detail_dialog)
       dialog.cache_note = nil
       dialog.offline = false
       callback(rows, nil, #raw)
-    end)
+    end
+    -- Opening All reviews while the tab is still loading joins the first-page request.
+    if offset == 0 and detail_dialog and detail_dialog.preview_loading then
+      detail_dialog.preview_waiter = receive
+    else
+      Api:getReviewsAsync(book_id, limit, offset, receive)
+    end
   end
 
   -- Hardcover only names reviewers to apps that were granted read:users. A
@@ -493,8 +604,8 @@ function Flows:showReviews(book_id, summary, mine, detail_dialog)
     offset = saved and saved.offset or 0,
     has_more = saved and saved.more or false,
     offline = not online,
-    loading = online,
-    cache_note = saved and ((online and "" or _("Offline. "))
+    loading = online and not preview,
+    cache_note = saved and not preview and ((online and "" or _("Offline. "))
       .. T(_("Saved %1."), os.date("%Y-%m-%d %H:%M", saved.saved_at))) or nil,
     summary = summary,
     hint = hint,
@@ -518,7 +629,7 @@ function Flows:showReviews(book_id, summary, mine, detail_dialog)
   }
   self:openScreen(nil, dialog)
 
-  if not online then return end
+  if not online or preview then return end
   fetch_page(0, Reviews.PAGE_SIZE, function(rows, _err, raw_count)
     dialog.loading = false
     if not rows then
@@ -620,6 +731,7 @@ function Flows:applyEditionLink(file, edition, edition_id, book_id)
   if #delete > 0 then update._delete = delete end
   self.settings:updateBookSetting(file, update)
   if self.state and self.state.book_status and self.settings.getLinkedBookId
+    and (not self.ui or not self.ui.document or self.ui.document.file == file)
     and tonumber(self.settings:getLinkedBookId()) == tonumber(book_id) then
     self.state.book_status.edition_id = edition_id
   end
@@ -637,6 +749,7 @@ function Flows:restoreEditionLink(op, book_id)
   if #delete > 0 then update._delete = delete end
   self.settings:updateBookSetting(file, update)
   if self.state and self.state.book_status and self.settings.getLinkedBookId
+    and (not self.ui or not self.ui.document or self.ui.document.file == file)
     and tonumber(self.settings:getLinkedBookId()) == tonumber(book_id) then
     self.state.book_status.edition_id = op.old_edition_id
   end
@@ -861,7 +974,8 @@ function Flows:editRead(context, history, read)
   local adding = read.pending_add == true
   local form
   local function on_save(change, clear, chosen_edition)
-    local file = self:deviceFile(book_id)
+    if context.linked and not context.linked() then return end
+    local file = context.file or self:deviceFile(book_id)
     local edition_change = tonumber(change.edition_id)
     local old_pages = ReadHistory.editionPages(read) or tonumber(context.book and context.book.pages)
     local old_format = ReadHistory.formatName(read, context.book and context.book.edition_format)
@@ -943,6 +1057,7 @@ function Flows:editRead(context, history, read)
     end or nil,
   }
   UIManager:show(form, "full")
+  return form
 end
 
 function Flows:addRead(context, history)
@@ -1299,7 +1414,7 @@ function Flows:chooseEdition(dialog, book_id)
     local book, edition = self.settings:getLinkedBookId(), self.settings:getLinkedEditionId()
     if book == before_book and edition == before_edition then return end
     UIManager:close(dialog)
-    if book then self:showBookDetail(book, edition) else self:showBookDetail(book_id) end
+    self:showBookDetail(book or book_id, book and edition or nil, { active_tab = dialog.active_tab })
   end)
 end
 
@@ -1734,6 +1849,7 @@ function Flows:editReview(dialog, on_kept)
       StatusDialogs.info(text == "" and _("You're offline. Removing your review is kept and will be sent when you're connected.")
         or _("You're offline. Your review is kept and will be sent when you're connected."))
     end
+    if dialog.refreshState and Live.shown(dialog) then dialog:refreshState() end
     if on_kept then on_kept(text, spoilers) end
   end
 

@@ -65,6 +65,16 @@ return {
     assert(details.open_button and details.find_button == nil, "Open does not replace Find on device")
     emu:shot("device_open_button")
     emu:screenNodes()
+    assert(details.more_button, "linked book has no More menu")
+    local more = details.more_button.dimen
+    emu:tapExpecting(more.x + math.floor(more.w / 2), more.y + math.floor(more.h / 2))
+    emu:pump()
+    emu:expectText("Change edition")
+    emu:expectText("Unlink from Hardcover")
+    emu:shot("device_more")
+    emu.UIManager:getTopmostVisibleWidget():dismiss()
+    emu:pump()
+    assert(emu.UIManager:getTopmostVisibleWidget() == details, "More did not return to the book")
     local o = details.open_button.dimen
     emu:tap(o.x + math.floor(o.w / 2), o.y + math.floor(o.h / 2))
     emu:pump()

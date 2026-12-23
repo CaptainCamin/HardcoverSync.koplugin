@@ -592,10 +592,11 @@ check("the dialog shows the carousel, and tapping a cover opens that book", func
   assert(d.series_card == nil and d.carousel == nil)
   local opened
   d:setSeries(Shelf.seriesCard(seriesOf(4), 102), function(id) opened = id end)
+  d.tabs.related.callback()
   assert(d.series_card and d.carousel, "the carousel was not built")
   assert(deep(d.content_group, d.carousel.widget), "the carousel is not in the page")
-  -- the book on screen is not tappable; the other three are
-  assert(#d.carousel.targets == 3, "targets: " .. #d.carousel.targets)
+  -- the book on screen is not tappable; the other two on this page are
+  assert(#d.carousel.targets == 2, "targets: " .. #d.carousel.targets)
   d.carousel.targets[1].callback()
   assert(opened == 101, "opened " .. tostring(opened))
   d.carousel.targets[2].callback()
@@ -605,6 +606,7 @@ end)
 check("a series that fits needs no arrows; a long one has them", function()
   local d = BookDetailDialog:new { detail = detail(FULL), image_loader = fakeLoader() }
   d:setSeries(Shelf.seriesCard(seriesOf(3), 102), function() end)
+  d.tabs.related.callback()
   assert(d.carousel.paged == false and #d.layout == 2, "layout rows: " .. #d.layout)
   d:setSeries(Shelf.seriesCard(seriesOf(30), 115), function() end)
   assert(d.carousel.paged and d.carousel.prev and d.carousel.next)
@@ -613,6 +615,7 @@ end)
 check("the arrows turn the page, and cannot go past either end", function()
   local d = BookDetailDialog:new { detail = detail(FULL), image_loader = fakeLoader() }
   d:setSeries(Shelf.seriesCard(seriesOf(30), 101), function() end)
+  d.tabs.related.callback()
   local c = d.carousel
   assert(c.first == 1)
   c:turn(1)
@@ -625,11 +628,12 @@ check("the arrows turn the page, and cannot go past either end", function()
   assert(c.last == 30, "last " .. c.last)
 end)
 
-check("focus order: the Reviews heading, then the arrows, then Close", function()
+check("focus order: the tabs, then the arrows, then Close", function()
   local d = BookDetailDialog:new { detail = detail(FULL), image_loader = fakeLoader() }
   d:setSeries(Shelf.seriesCard(seriesOf(30), 115), function() end)
+  d.tabs.related.callback()
   assert(#d.layout == 3, "layout rows: " .. #d.layout)
-  assert(d.layout[1][1] == d.reviews_heading, "the Reviews heading is not first")
+  assert(d.layout[1][1] == d.tabs.about, "the tab bar is not first")
   assert(d.layout[2][1] == d.carousel.prev and d.layout[2][2] == d.carousel.next)
   local last = d.layout[#d.layout]
   assert(last[1] == d.close_button and #last == 1, "Close is not last")
@@ -641,6 +645,8 @@ check("covers are fetched for the page on screen, and a stale answer is dropped"
   local series = seriesOf(30)
   for i, b in ipairs(series.books) do b.cover = { url = "http://img/" .. i .. ".jpg" } end
   d:setSeries(Shelf.seriesCard(series, 101), function() end)
+  assert(not d.carousel, "hidden series should not load covers")
+  d.tabs.related.callback()
   local requested = #loader.urls
   -- the carousel's own batch (the header's cover is another)
   local stale_deliver
@@ -664,6 +670,7 @@ check("a series cover that arrives makes the page dithered; turning a page with 
     local series = seriesOf(30)
     for i, b in ipairs(series.books) do b.cover = { url = "http://img/" .. i .. ".jpg" } end
     d:setSeries(Shelf.seriesCard(series, 101), function() end)
+    d.tabs.related.callback()
     return d, loader
   end
 
@@ -686,6 +693,7 @@ end)
 check("clearing the card removes it", function()
   local d = BookDetailDialog:new { detail = detail(FULL), image_loader = fakeLoader() }
   d:setSeries(Shelf.seriesCard(seriesOf(4), 102), function() end)
+  d.tabs.related.callback()
   d:setSeries(nil)
   assert(d.series_card == nil and d.carousel == nil)
 end)
@@ -711,12 +719,12 @@ check("a widget scrolled out of view has no tap range at all", function()
   assert(r and r.h == 10, "a half-visible widget keeps only the visible part")
 end)
 
-check("adding the card keeps the cover (it is rebuilt, not lost)", function()
+check("adding a hidden card leaves the book cover alone", function()
   local loader = fakeLoader()
   local d = BookDetailDialog:new { detail = detail(FULL), image_loader = loader }
   d:setSeries(Shelf.seriesCard(seriesOf(4), 102), function() end)
   assert(d.cover_cell, "the cover box disappeared on rebuild")
-  assert(#loader.urls == 2, "the cover is requested again on rebuild (from the cache): " .. #loader.urls)
+  assert(#loader.urls == 1, "the cover was fetched again for a hidden card: " .. #loader.urls)
 end)
 
 print("\n== the query behind it ==")
@@ -795,7 +803,7 @@ check("a failed request returns nothing", function()
   assert(Api:getSeriesBooks(nil, 1) == nil)
 end)
 
-check("Reviews comes after the reading row and decision note, and before About and Genres", function()
+check("Reviews replaces About and Genres below the reading row and decision note", function()
   local opened, wrote = 0, 0
   local tagged = {}
   for k, v in pairs(FULL) do tagged[k] = v end
@@ -818,6 +826,10 @@ check("Reviews comes after the reading row and decision note, and before About a
       keys = function() return {} end,
     } }, book_id = tagged.book_id, user_id = 1 },
   }
+  assert(d.active_tab == "about" and not d.reviews_heading)
+  assert(blockOf(d.content_group, d.description_text) < blockOf(d.content_group, d.tags_more))
+  d.tabs.reviews.callback()
+  assert(not d.description_text and not d.tags_more)
   assert(d.reviews_heading, "no Reviews heading")
   assert(d.reviews_heading.text == "Reviews")
   assert(d.reviews_button == nil, "the Reviews heading is still a round action button")
@@ -825,20 +837,17 @@ check("Reviews comes after the reading row and decision note, and before About a
     reading = blockOf(d.content_group, d.reading_row),
     note = blockOf(d.content_group, d.sync_note),
     heading = blockOf(d.content_group, d.reviews_heading),
-    about = blockOf(d.content_group, d.description_text),
-    genres = blockOf(d.content_group, d.tags_more),
   }
   for name, at in pairs(pos) do assert(at, "the " .. name .. " block is not in the page") end
   assert(pos.reading < pos.note, "the decision note is not under the reading row")
   assert(pos.note < pos.heading, "Reviews is not under the decision note")
-  assert(pos.heading < pos.about, "Reviews is not before About")
-  assert(pos.about < pos.genres, "About is not before Genres")
   d.reviews_heading.callback()
   assert(opened == 1, "tapping the heading did not open the reviews")
   assert(d.review_button and d.review_button.text == "Write your review", "no Write button")
   d.review_button.callback()
   assert(wrote == 1, "tapping Write did not call back")
   local none = BookDetailDialog:new { detail = detail({ title = "T" }) }
+  none.tabs.reviews.callback()
   assert(none.review_button == nil, "a Write button with nothing to open")
   assert(none.reviews_heading, "the Reviews section is missing without a handler")
   assert(next(none.reviews_heading.ges_events) == nil, "the heading still takes taps without a handler")
@@ -846,13 +855,14 @@ check("Reviews comes after the reading row and decision note, and before About a
   assert(d.reviews_heading and d.review_button, "the rebuild lost the section")
 end)
 
-check("Similar to T: a strip of covers above the series, tapping one opens that book", function()
+check("Similar to T: a strip of covers below the series, tapping one opens that book", function()
   local opened = {}
   local d = BookDetailDialog:new { detail = detail({ title = "T", description = "About it." }) }
   assert(d.similar_card == nil and d.similar_carousel == nil)
   local card = { title = "Similar to T", subtitle = "6 books", items = {} }
   for i = 1, 6 do card.items[i] = { book_id = 100 + i, number = "Author " .. i, title = "Book " .. i, current = false } end
   d:setSimilar(card, function(id) opened[#opened + 1] = id end)
+  d.tabs.related.callback()
   assert(d.similar_carousel and deep(d.content_group, d.similar_carousel.widget), "the strip is not in the page")
   d.similar_carousel.targets[1].callback()
   d.similar_carousel.targets[2].callback()
@@ -864,9 +874,8 @@ check("Similar to T: a strip of covers above the series, tapping one opens that 
   local at = {
     similar = blockOf(d.content_group, d.similar_carousel.widget),
     series = blockOf(d.content_group, d.carousel.widget),
-    about = blockOf(d.content_group, d.description_text),
   }
-  assert(at.about < at.series and at.series < at.similar, "wrong order of About, series, similar")
+  assert(at.series < at.similar and not d.description_text)
   d:releaseCover()
   assert(d.similar_carousel == nil and d.carousel == nil, "releasing left a strip")
   d:setSimilar(nil, nil)
@@ -957,7 +966,7 @@ check("Shelf is the chip beside the cover, with a chevron; Close is the title ba
   local got
   local d = BookDetailDialog:new { detail = detail(FULL), on_shelf = function(dialog) got = dialog end }
   assert(d.status_text and d.shelf_tap and d.close_button)
-  assert(d.status_text[1].text == "Currently Reading")
+  assert(d.status_text.text == "Currently Reading")
   d.shelf_tap.callback()
   assert(got == d, "tapping the chip did not change the shelf")
   local none = BookDetailDialog:new { detail = detail(FULL) }
@@ -1014,9 +1023,9 @@ check("the reading row shows the summary and opens Reading history", function()
   assert(opened == d, "the reading row did not open the history")
 end)
 
-check("About is cut to three lines, and Read more moved onto its heading", function()
+check("About offers Read more after seven lines", function()
   local long = BookDetailDialog:new { detail = detail({ title = "T", description = string.rep("word ", 2000) }) }
-  assert(long.description_text and long.description_text.lines == 3, "About is not three lines")
+  assert(long.description_text and long.description_text.lines == 7, "About is not seven lines")
   assert(long.about_more and long.about_more.text == "Read more")
 end)
 
@@ -1052,6 +1061,7 @@ check("the layout A controls are all in the keyboard focus order", function()
     } }, book_id = FULL.book_id, user_id = 1 },
   }
   local seen = {}
+  d.tabs.reviews.callback()
   for _, row in ipairs(d.layout) do
     for _, widget in ipairs(row) do seen[widget] = true end
   end
@@ -1160,6 +1170,47 @@ check("the strip is decided again when the page is rebuilt", function()
   assert(d.reserve_gutter == true)
   d:rebuild()
   assert(d.reserve_gutter ~= true and d.content_width == FULL_WIDTH, "kept the strip for a page that now fits")
+end)
+
+check("Related keeps its page and releases its covers when switching tabs", function()
+  local d = BookDetailDialog:new { detail = detail(FULL), image_loader = fakeLoader() }
+  d:setSeries(Shelf.seriesCard(seriesOf(8), 101), function() end)
+  d.tabs.related.callback()
+  d.carousel:swipe(1)
+  d.carousel:swipe(1)
+  assert(d.carousel.page == 3 and d.carousel.first == 7 and d.carousel.last == 8)
+  assert(d.carousel.counter[1].text == "3 / 3")
+  d.tabs.about.callback()
+  assert(not d.carousel and d.description_text)
+  d.tabs.related.callback()
+  assert(d.carousel.first == 7 and #d.carousel.targets == 2)
+  d.carousel:swipe(-1)
+  assert(d.carousel.first == 4 and d.carousel.last == 6)
+end)
+
+check("the current volume is centred when the last page has room", function()
+  local d = BookDetailDialog:new { detail = detail(FULL), image_loader = fakeLoader() }
+  d:setSeries(Shelf.seriesCard(seriesOf(8), 104), function() end)
+  d.tabs.related.callback()
+  local c = d.carousel
+  assert(c.page == 2 and c.first == 3 and c.last == 5)
+  c:turn(-1)
+  assert(c.first == 1 and c.last == 3)
+  c:turn(1)
+  assert(c.first == 3 and c.last == 5)
+  c:turn(1)
+  assert(c.first == 6 and c.last == 8)
+end)
+
+check("the preview skips spoilers and the reader's own review", function()
+  local d = BookDetailDialog:new { detail = { book = FULL, user_book_id = 12 }, active_tab = "reviews",
+    preview_rows = { { id = 12, text = "Mine" }, { id = 45, text = "Spoiler", has_spoilers = true } } }
+  assert(not d.full_review)
+  table.insert(d.preview_rows, { id = 42, reviewer = "Sam", text = "A public review" })
+  d:refreshState()
+  assert(d.full_review and deep(d.content_group, d.full_review))
+  d.tabs.about.callback()
+  assert(not d.full_review and not d.reviews_heading)
 end)
 
 r.finish()

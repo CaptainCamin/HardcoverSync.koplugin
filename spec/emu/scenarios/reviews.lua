@@ -148,13 +148,26 @@ return {
     manager:showBookDetail(103)
     emu:pump()
     local details = emu.UIManager:getTopmostVisibleWidget()
+    assert(#review_calls() == 0, "reviews fetched before opening the tab")
+    details.tabs.reviews.callback()
+    emu:pump()
+    details.scroll:scrollToRatio(0, 1)
+    emu:pump()
     assert(details and details.reviews_heading, "the details screen has no Reviews heading")
-    assert(#review_calls() == 0, "reviews were fetched before the reader asked")
+    assert(#review_calls() == 1 and details.full_review, "missing review preview")
 
     -- The heading is in the scrolling body, after the reading row: it must be inside what is
     -- visible (nothing is clipped away from a tap on it).
     emu:expectText("Reviews")
     emu:shot("reviews_details")
+    emu:expectText("Maya Okafor")
+    gone(emu, "turns out to have been dead")
+    assert(emu:tap(centre(details.full_review.dimen)), "preview link missed the tap")
+    emu:pump()
+    emu:expectText("(6)")
+    emu.UIManager:close(emu.UIManager:getTopmostVisibleWidget())
+    emu:pump()
+    emu:screenNodes()
     assert(emu:tap(centre(details.reviews_heading.dimen)), "tapping Reviews did nothing")
     emu:pump()
 

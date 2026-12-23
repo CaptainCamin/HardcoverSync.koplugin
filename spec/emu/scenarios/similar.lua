@@ -60,13 +60,15 @@ return {
     local book_id = fixtures.shelf_books[1].book_id
     local details = manager:showBookDetail(book_id)
     emu:pump()
+    details.tabs.related.callback()
+    emu:pump()
     local strip = details.similar_carousel
     assert(strip and details.similar_card, "the strip never arrived")
     assert(calls_named("getSimilarBooks") == 1, "requests: " .. calls_named("getSimilarBooks"))
     for i, idx in ipairs(fixtures.similar_ids) do
       assert(details.similar_card.items[i].book_id == fixtures.shelf_books[idx].book_id, "cover " .. i .. " is not in ranking order")
     end
-    for _, expected in ipairs({ "Similar to The Lathe of Heaven", "4 books" }) do emu:expectText(expected) end
+    for _, expected in ipairs({ "Similar books", "4 books" }) do emu:expectText(expected) end
     emu:shot("similar_strip")
 
     -- a very long title: the heading is cut short, never wider than the page
@@ -108,11 +110,13 @@ return {
     fixtures.similar_ids = { 9, 4, 7, 2, 1, 3, 5, 6 }
     details = manager:showBookDetail(103, 10301)
     emu:pump()
+    details.tabs.related.callback()
+    emu:pump()
     assert(details.similar_carousel and details.carousel, "both strips are not there")
     emu:shot("similar_with_series")
     details.scroll:scrollToRatio(0, 1)
     emu:shot("similar_with_series_end")
-    for _, expected in ipairs({ "Similar to The Left Hand of Darkness", "8 books", "More in Hainish Cycle" }) do
+    for _, expected in ipairs({ "Similar books", "8 books", "More in Hainish Cycle" }) do
       emu:expectText(expected)
     end
     -- a swipe along a strip turns its page (like the arrows); a vertical swipe scrolls the page
@@ -231,8 +235,10 @@ return {
     details = manager:showBookDetail(book_id)
     emu:pump()
     assert(held, "the ranking was not asked for")
+    details.tabs.related.callback()
+    emu:pump()
     assert(details.similar_carousel and details.similar_card.loading, "no placeholder while loading")
-    emu:expectText("Similar to The Lathe of Heaven")
+    emu:expectText("Similar books")
     emu:expectText("Loading")
     assert(#details.similar_carousel.targets == 0, "an empty cover can be tapped")
     emu:shot("similar_loading")
@@ -244,7 +250,7 @@ return {
     end
     held(entries)
     emu:pump()
-    assert(details.similar_card and not details.similar_card.loading and #details.similar_carousel.targets == 4,
+    assert(details.similar_card and not details.similar_card.loading and #details.similar_carousel.targets == 3,
       "the books did not replace the placeholder")
     emu:closeAll()
     -- no ranking: the placeholder goes

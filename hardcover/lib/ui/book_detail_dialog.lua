@@ -1,10 +1,5 @@
--- Read-only detail view for a single Hardcover book: description, metadata,
--- and the reader's own status/rating.
---
--- Follows the plugin's existing dialog conventions (see journal_dialog.lua and
--- the skill's e-ink rules): one fullscreen frame so the reader UI does not show
--- through, text updated in place via setText rather than by rebuilding layout,
--- and Back handled through FocusManager's key_events.
+-- Book details. Keep the same header while switching between About, Reviews and Related.
+-- Only the selected panel owns focus targets and live carousel cover requests.
 
 local Blitbuffer = require("ffi/blitbuffer")
 local CenterContainer = require("ui/widget/container/centercontainer")
@@ -50,7 +45,7 @@ local Screen = Device.screen
 
 -- the page is the same size for every book: About is cut to this many lines, the genres to this
 -- many names, and Details lists this many rows, with a Read more / +N more / All details for the rest
-local ABOUT_LINES = 3
+local ABOUT_LINES = 7
 local TAGS_SHOWN = 3
 local DETAIL_ROWS = 5
 
@@ -94,8 +89,8 @@ local BookDetailDialog = FocusManager:extend {
   -- called with no arguments when "Lists" is chosen in the Add sheet (the lists to put the book on);
   -- no callback, no Lists row
   on_lists = nil,
-  -- kept for the reader panel's link actions; the details page no longer offers an Edition button
-  on_edition = nil,
+  on_more = nil, -- actions for the linked file
+  on_preview = nil, -- lazy first page of community reviews
   on_refresh = nil, -- the title bar's reload icon; nil hides it
   -- called with the dialog when Open is tapped (the book is on this device: a file the plugin linked
   -- to it); no callback, no button
@@ -121,7 +116,7 @@ local BookDetailDialog = FocusManager:extend {
 -- cannot drift apart. A plain function (no dialog), so the emulator fixtures can use it.
 --
 -- the cover's share of the page's width: a thumbnail, so the title and the buttons are on the first screen
-BookDetailDialog.COVER_SHARE = 0.27
+BookDetailDialog.COVER_SHARE = 0.29
 
 function BookDetailDialog.coverBox(screen_w, reserve)
   local cover_width = math.floor(contentWidth(screen_w, reserve) * BookDetailDialog.COVER_SHARE)
@@ -129,38 +124,36 @@ function BookDetailDialog.coverBox(screen_w, reserve)
 end
 
 
--- The reading row: where the reader is, in one fixed 96 px tap row that opens Reading history.
+-- The reading row: where the reader is, in a tap row that opens Reading history.
 function BookDetailDialog:buildReadingRow(summary, width, viewport)
   local chevron = Draw.chevron("right")
-  local side = Theme.space.m
-  local inner = width - 2 * side
-  local text_w = inner - chevron:getSize().w - Theme.space.s
+  local text_w = width - chevron:getSize().w - Theme.space.s
   local pct_text = summary.pct and Theme.mmdText(tostring(summary.pct) .. "%", "strong", 18) or nil
   local label_w = text_w - (pct_text and (pct_text:getSize().w + Theme.space.s) or 0)
   local label = Theme.mmdText(summary.label, "strong", 21, { width = math.max(0, label_w) })
   local line1 = HorizontalGroup:new { align = "center", label }
-  if pct_text then
-    line1[#line1 + 1] = HorizontalSpan:new { width = math.max(0, text_w - label:getSize().w - pct_text:getSize().w) }
-    line1[#line1 + 1] = pct_text
+  table.insert(line1, Theme.hspan(math.max(0, text_w - label:getSize().w - (pct_text and pct_text:getSize().w or 0))))
+  if pct_text then table.insert(line1, pct_text) end
+  table.insert(line1, Theme.hspan("s"))
+  table.insert(line1, chevron)
+  local row = VerticalGroup:new { align = "left", Theme.span("s"), line1, Theme.span("xs") }
+  local bar, support
+  if summary.pct then
+    bar = Theme.progress { width = width, height = Theme.px(10), percentage = summary.pct / 100 }
+    bar.radius = 0
+    bar.margin_v = 0
+    table.insert(row, bar)
+    table.insert(row, Theme.span("xs"))
   end
-  local bar = Theme.progress { width = text_w, height = Theme.px(12),
-    percentage = (summary.pct or 0) / 100 }
-  local support = Theme.mmdText(summary.support or "", "text", 18, { secondary = true, width = text_w })
-  local line3 = HorizontalGroup:new { align = "center", support,
-    HorizontalSpan:new { width = math.max(0, text_w - support:getSize().w) },
-    Theme.hspan(Theme.space.s), chevron }
-  local inner_group = VerticalGroup:new { align = "left",
-    line1, Theme.span(Theme.px(6)), bar, Theme.span(Theme.px(6)), line3 }
-  local pad = math.max(0, Theme.px(96) - inner_group:getSize().h)
-  local row = VerticalGroup:new { align = "left",
-    Theme.span(math.floor(pad / 2)),
-    HorizontalGroup:new { Theme.hspan(side), inner_group },
-    Theme.span(pad - math.floor(pad / 2)),
-  }
+  if summary.support and (not summary.pct or (self.sync_state and self.sync_state.read_state)) then
+    support = Theme.mmdText(summary.support, "text", 17, { secondary = true, width = width })
+    table.insert(row, support)
+    table.insert(row, Theme.span("s"))
+  end
   self.reading_label, self.reading_bar, self.reading_support = label, bar, support
   local tap = TapRow:new {
     callback = function() if self.on_reads then self.on_reads(self) end end,
-    viewport = viewport, text = _("Reading"), row,
+    viewport = viewport, text = _("Reading history"), row,
   }
   if not self.on_reads then tap.ges_events = {} end
   return tap
@@ -187,69 +180,8 @@ function BookDetailDialog:buildSyncNote(width)
   return note
 end
 
--- The compact reviews section: a heading row that opens the reviews page, one line with the
--- average and both counts, and one Write/Edit button. No chart and no individual reviews here.
 function BookDetailDialog:reviewsBlock(width, viewport, book)
-  local reviews_count = tonumber(book.reviews_count) or 0
-  local ratings_count = tonumber(book.ratings_count) or 0
-  local average = tonumber(book.rating)
-  local row_h = Theme.px(48)
-  local chevron = Draw.chevron("right")
-  local all_text = reviews_count > 0 and Theme.mmdText(T(_("All %1 reviews"), reviews_count), "text", 18,
-    { secondary = true }) or nil
-  local all_w = all_text and all_text:getSize().w or 0
-  local label = Theme.mmdText(_("Reviews"), "strong", 21,
-    { width = math.max(0, width - all_w - (all_text and Theme.space.s or 0) - chevron:getSize().w) })
-  local line = HorizontalGroup:new { align = "center", label }
-  if all_text then
-    line[#line + 1] = HorizontalSpan:new { width = math.max(0,
-      width - label:getSize().w - all_w - chevron:getSize().w) }
-    line[#line + 1] = all_text
-    line[#line + 1] = Theme.hspan(Theme.space.s)
-  end
-  line[#line + 1] = chevron
-  local heading = TapRow:new {
-    callback = function() if self.on_reviews then self.on_reviews(self) end end,
-    viewport = viewport, text = _("Reviews"),
-    LeftContainer:new { dimen = Geom:new { w = width, h = row_h }, line },
-  }
-  if not self.on_reviews then heading.ges_events = {} end
-  self.reviews_heading = heading
-
-  local average_part = average and ratings_count > 0 and Theme.mmdText(string.format("%.1f", average), "strong", 21)
-    or nil
-  local stars = HorizontalGroup:new { align = "center" }
-  if average and ratings_count > 0 then
-    for i = 1, 5 do
-      local name = average >= i and "star-filled" or (average >= i - 0.5 and "star-half" or "star")
-      stars[#stars + 1] = Theme.icon(name, Theme.px(16))
-      if i < 5 then stars[#stars + 1] = Theme.hspan(Theme.px(2)) end
-    end
-  end
-  self.reviews_average = average_part
-  self.reviews_counts = Theme.mmdText(T(_("%1 ratings · %2 reviews"), ratings_count, reviews_count),
-    "text", 18, { secondary = true })
-  local average_line = HorizontalGroup:new { align = "center" }
-  if average_part then
-    average_line[#average_line + 1] = average_part
-    average_line[#average_line + 1] = Theme.hspan(Theme.space.s)
-    average_line[#average_line + 1] = stars
-    average_line[#average_line + 1] = Theme.hspan(Theme.space.s)
-  end
-  average_line[#average_line + 1] = self.reviews_counts
-
-  local has_review = type((self.detail or {}).user_review) == "string" and self.detail.user_review ~= ""
-  self.review_button = self.on_review and Button.new {
-    label = has_review and _("Edit your review") or _("Write your review"),
-    w = width, h = Theme.TOUCH_MIN, viewport = viewport,
-    callback = function() if self.on_review then self.on_review(self) end end,
-  } or nil
-  local block = VerticalGroup:new { align = "left", Theme.span("m"), heading, Theme.dottedRule(width),
-    Theme.span(Theme.space.s), average_line, Theme.span(Theme.space.m) }
-  if self.review_button then block[#block + 1] = self.review_button end
-  block[#block + 1] = Theme.span("m")
-  self.reviews_section = block
-  return block
+  return require("hardcover/lib/ui/book_reviews_tab").build(self, width, viewport, book)
 end
 
 function BookDetailDialog:init()
@@ -269,7 +201,7 @@ function BookDetailDialog:init()
   -- be shown from the device)
   local title_bar = TopBar.new {
     width = screen_w,
-    title = self.title,
+    title = self.title, center_title = true,
     on_back = function() self:onCloseDetail() end,
     actions = self.on_refresh and { { icon = "sync", callback = function() self.on_refresh(self) end } } or nil,
   }
@@ -377,7 +309,7 @@ function BookDetailDialog:init()
   -- viewport.lua)
   local viewport = function() return self.scroll and self.scroll.dimen end
 
-  local title_face, title_bold = Theme.title("display")
+  local title_face, title_bold = Theme.title(width >= Theme.px(500) and 37 or 30)
   self.title_text = Clamp.text {
     text = summary.title, face = title_face, bold = title_bold, width = text_width, lines = 2,
   }
@@ -391,43 +323,35 @@ function BookDetailDialog:init()
   end
   -- the author and the series sit right under the title, plain text (the owner: not tappable)
   if summary.authors then
-    self.authors_text = wrapped(summary.authors, "small")
-    addTo(column, Theme.span("xs"))
+    self.authors_text = wrapped(summary.authors, 22)
+    addTo(column, Theme.span("s"))
     addTo(column, self.authors_text)
   else
     self.authors_text = nil
   end
   self.series_text = nil
   if summary.series then
-    self.series_text = wrapped(summary.series, "small", false, true)
+    self.series_text = wrapped(summary.series, 16, false, true)
     addTo(column, Theme.span("xs"))
     addTo(column, self.series_text)
   end
-  -- where the book is on your shelves: a filled pill with the status, or an outlined "Not on a shelf"
-  -- so the line is there for every book (not tappable; the Shelf button below is how it changes)
+  -- Read-only dialogs keep the status visible even without a shelf picker.
   local status_id = (self.detail or {}).status_id
-  local chevron_down = Draw.chevron("down")
-  local chip_width = math.max(0, text_width - chevron_down:getSize().w - Theme.space.s)
-  self.status_text = Chip.new {
-    label = status_id and Shelf.statusLabel(status_id) or _("Not on a shelf"),
-    selected = status_id ~= nil, size = 15, width = chip_width,
-  }
-  local shelf_line = HorizontalGroup:new { align = "center", self.status_text,
-    Theme.hspan(Theme.space.s), chevron_down }
-  self.shelf_tap = Theme.touchable(shelf_line, text_width, function()
-    if self.on_shelf then self.on_shelf(self) end
-  end, viewport)
-  if not self.on_shelf then self.shelf_tap.ges_events = {} end
-  addTo(column, Theme.span("s"))
-  addTo(column, self.shelf_tap)
-  -- The edition is on the reading row; the facts line is only for a book with no reading history
-  local known_reads = self.detail and type(self.detail.reads) == "table" and #self.detail.reads > 0
-  if summary.facts and not known_reads then
-    self.facts_text = wrapped(summary.facts, "small", false, true)
-    addTo(column, Theme.span("s"))
+  local status = status_id and Shelf.statusLabel(status_id) or _("Not on a shelf")
+  if summary.facts then
+    self.facts_text = wrapped(summary.facts, 16, false, true)
+    addTo(column, Theme.span("xs"))
     addTo(column, self.facts_text)
   else
     self.facts_text = nil
+  end
+
+  if not self.on_shelf then
+    self.status_text = Chip.new { label = status, selected = status_id ~= nil, size = 15, width = text_width }
+    self.shelf_tap = Theme.touchable(self.status_text, text_width, nil, viewport)
+    self.shelf_tap.ges_events = {}
+    addTo(column, Theme.span("s"))
+    addTo(column, self.shelf_tap)
   end
 
   -- which of your lists the book is on, once that is known (the lists picker
@@ -453,7 +377,7 @@ function BookDetailDialog:init()
     },
   }
   local header = HorizontalGroup:new {
-    align = "top",
+    align = "center",
     self.cover_cell,
     HorizontalSpan:new { width = cover_gap },
     column,
@@ -463,32 +387,31 @@ function BookDetailDialog:init()
   local mine = tonumber((self.detail or {}).user_rating) or 0
   local star_cell = Theme.TOUCH_MIN
   local star_total = 5 * star_cell
-  local rating_label_w = math.max(0, text_width - star_total)
+  local rating_label_w = math.max(0, width - star_total)
   local rating_state = self.sync_state and self.sync_state.rating_state
-    or (mine > 0 and _("Tap to change") or _("Tap a star"))
   self.rating_label_text = mine > 0 and _("Your rating") or _("Rate it")
   self.rating_state_text = rating_state
 
-  -- The label is two lines and the stars are five TOUCH_MIN cells. On a narrow page they do not
+  -- A pending rating adds a second line and the stars are five TOUCH_MIN cells. On a narrow page they do not
   -- share a line without cutting the state ("Waiting to s…"), so the stars move under the label
   -- rather than shrink below the touch target.
   local label_probe = Theme.mmdText(self.rating_label_text, "strong", 21)
-  local state_probe = Theme.mmdText(rating_state, "text", 18)
+  local state_probe = Theme.mmdText(rating_state or "", "text", 18)
   local label_needed = math.max(label_probe:getSize().w, state_probe:getSize().w)
   label_probe:free()
   state_probe:free()
   local stacked = rating_label_w < label_needed
-  local label_w = stacked and text_width or rating_label_w
+  local label_w = stacked and width or rating_label_w
   local rating_label = VerticalGroup:new { align = "left",
     Theme.mmdText(self.rating_label_text, "strong", 21, { width = label_w }),
-    Theme.span(Theme.px(2)),
-    Theme.mmdText(rating_state, "text", 18, { secondary = true, width = label_w }),
+    rating_state and Theme.span(Theme.px(2)),
+    rating_state and Theme.mmdText(rating_state, "text", 18, { secondary = true, width = label_w }),
   }
   self.rating_tap = nil
+  local label_h = math.max(star_cell, rating_label:getSize().h)
+  rating_label = LeftContainer:new { dimen = Geom:new { w = label_w, h = label_h }, rating_label }
   if self.on_rating then
-    local label_h = math.max(star_cell, rating_label:getSize().h)
-    rating_label = TapRow:new { callback = function() self.on_rating(self) end, viewport = viewport,
-      LeftContainer:new { dimen = Geom:new { w = label_w, h = label_h }, rating_label } }
+    rating_label = TapRow:new { callback = function() self.on_rating(self) end, viewport = viewport, rating_label }
     self.rating_tap = rating_label
   end
   local stars_row = HorizontalGroup:new { align = "center" }
@@ -497,7 +420,7 @@ function BookDetailDialog:init()
     local name = mine >= i and "star-filled" or (mine >= i - 0.5 and "star-half" or "star")
     local star = CenterContainer:new {
       dimen = Geom:new { w = star_cell, h = star_cell },
-      Theme.icon(name, Theme.px(28)),
+      Theme.icon(name, Theme.px(32)),
     }
     if self.on_rating then
       star = TapRow:new { callback = function() self.on_rating(self, i) end, viewport = viewport, star }
@@ -506,78 +429,91 @@ function BookDetailDialog:init()
     table.insert(stars_row, star)
   end
   if stacked then
-    self.rating_row = VerticalGroup:new { align = "left", rating_label, stars_row }
-    addTo(column, Theme.span("s"))
-    addTo(column, rating_label)
-    addTo(column, Theme.span(Theme.px(4)))
-    addTo(column, stars_row)
+    self.rating_row = VerticalGroup:new { align = "left", rating_label, Theme.span("xs"), stars_row }
   else
-    local rating_row = HorizontalGroup:new { align = "center", rating_label }
-    if rating_label_w == 0 then table.remove(rating_row) end
-    for _, star in ipairs(stars_row) do table.insert(rating_row, star) end
-    self.rating_row = rating_row
-    addTo(column, Theme.span("s"))
-    addTo(column, rating_row)
+    self.rating_row = HorizontalGroup:new { align = "center", rating_label }
+    for _, star in ipairs(stars_row) do table.insert(self.rating_row, star) end
   end
 
-  -- one row of actions: the filled way to read it (Open, else Find on device), then the outlined
-  -- Download when it applies and Lists when that can open. The round buttons are gone: Shelf is the
-  -- chip beside the cover, Reviews is its section, and reading history is the reading row below.
-  self.open_button, self.find_button, self.zlibrary_button = nil, nil, nil
-  self.lists_button = nil
-  self.add_button, self.reviews_button, self.review_button, self.edition_button = nil, nil, nil, nil
-  self.decision_button = nil
-  local action_bar = VerticalGroup:new { align = "left" }
-  local action_fields = {}
-  local primary_field, primary_label, primary_handler
-  if self.on_open then
-    primary_field, primary_label, primary_handler = "open_button", _("Open"), "on_open"
-  elseif self.on_find then
-    primary_field, primary_label, primary_handler = "find_button", _("Find on device"), "on_find"
-  end
-  local download = self.on_zlibrary and not self.on_open
-  local count = (primary_field and 1 or 0) + (download and 1 or 0) + (self.on_lists and 1 or 0)
-  local gap = Theme.space.s
-  local button_w = count > 0 and math.floor((width - gap * (count - 1)) / count) or width
-  local buttons = {}
-  if primary_field then
-    self[primary_field] = Button.new {
-      label = primary_label, w = button_w, h = Theme.TOUCH_MIN, size = 19, primary = true,
-      viewport = viewport,
-      callback = function()
-        local fn = self[primary_handler]
-        if fn then fn(self) end
-      end,
-    }
-    buttons[#buttons + 1] = self[primary_field]
-    action_fields[#action_fields + 1] = primary_field
-  end
-  if download then
-    self.zlibrary_button = Button.new {
-      label = _("Download"), w = button_w, h = Theme.TOUCH_MIN, size = 19, viewport = viewport,
-      callback = function() if self.on_zlibrary then self.on_zlibrary(self) end end,
-    }
-    buttons[#buttons + 1] = self.zlibrary_button
-    action_fields[#action_fields + 1] = "zlibrary_button"
-  end
-  if self.on_lists then
-    self.lists_button = Button.new {
-      label = _("Lists"), w = button_w, h = Theme.TOUCH_MIN, size = 19, viewport = viewport,
-      callback = function() if self.on_lists then self.on_lists(self) end end,
-    }
-    buttons[#buttons + 1] = self.lists_button
-    action_fields[#action_fields + 1] = "lists_button"
-  end
-  if #buttons > 0 then
-    local row = HorizontalGroup:new { align = "top" }
-    for index, button in ipairs(buttons) do
-      if index > 1 then row[#row + 1] = Theme.hspan(gap) end
-      row[#row + 1] = button
+  -- Keep individual device actions available alongside the shelf and list pickers.
+  local actions = {}
+  local function action(field, handler, label, icon)
+    self[field] = nil
+    if handler then
+      actions[#actions + 1] = { field = field, handler = handler, label = label, icon = icon }
     end
-    action_bar[#action_bar + 1] = row
   end
-  self.action_bar = action_bar
+  if self.on_shelf then action("shelf_tap", self.on_shelf, status) end
+  action("lists_button", self.on_lists, _("Lists"), "menu")
+  action("open_button", self.on_open, _("Open"), "book-open")
+  action("more_button", self.on_open and self.on_more, _("More"), "more")
+  action("find_button", not self.on_open and self.on_find, _("Find on device"), "tablet")
+  action("zlibrary_button", not self.on_open and self.on_zlibrary, _("Download"), "download")
+  self.review_button, self.full_review = nil, nil
+  local gap, cell = Theme.space.s, Theme.TOUCH_MIN
+  local available = width - (#actions - 1) * gap
+  local list_w, open_w = Theme.px(88), Theme.px(92)
+  local shelf_w = available
+  for _, item in ipairs(actions) do
+    if item.field ~= "shelf_tap" then
+      item.width = item.field == "lists_button" and list_w or (item.field == "open_button" and open_w or cell)
+      shelf_w = shelf_w - item.width
+    end
+  end
+  local row = HorizontalGroup:new { align = "center" }
+  local action_fields = {}
+  for i, item in ipairs(actions) do
+    local shelf = item.field == "shelf_tap"
+    local lists = item.field == "lists_button"
+    local w = math.floor(available / #actions)
+    if self.on_shelf then
+      w = item.width or shelf_w
+    end
+    local callback = function() item.handler(self) end
+    local button
+    if self.on_shelf then
+      local content = HorizontalGroup:new { align = "center" }
+      if shelf then
+        local arrow = Draw.drawn(Theme.px(14), Theme.px(8), function(bb, x, y, aw, ah)
+          Draw.paintChevron(bb, x, y, aw, ah, "down", Theme.line.firm, Theme.WHITE)
+        end)
+        local label = status
+        self.status_text = Theme.mmdText(label, "strong", 18, { color = Theme.WHITE, width = w - Theme.px(72) })
+        table.insert(content, Draw.drawn(Theme.px(18), Theme.px(22), function(bb, x, y, bw, bh)
+          local l, r, top, bottom = x + bw * .15, x + bw * .85, y + bh * .1, y + bh * .9
+          local function stroke(x1, y1, x2, y2)
+            Draw.stroke(bb, x1, y1, x2, y2, Theme.line.firm, Theme.WHITE)
+          end
+          stroke(l, top, r, top)
+          stroke(l, top, l, bottom)
+          stroke(r, top, r, bottom)
+          stroke(l, bottom, x + bw / 2, y + bh * .7)
+          stroke(r, bottom, x + bw / 2, y + bh * .7)
+        end))
+        table.insert(content, Theme.hspan("xs"))
+        table.insert(content, self.status_text)
+        table.insert(content, Theme.hspan("s"))
+        table.insert(content, arrow)
+      else
+        table.insert(content, Theme.icon(item.icon, Theme.px(23)))
+        if lists or item.field == "open_button" then
+          table.insert(content, Theme.hspan("xs"))
+          table.insert(content, Theme.mmdText(item.label, "strong", 17, { width = w - Theme.px(42) }))
+        end
+      end
+      button = TapRow:new { text = item.label, width = w, callback = callback, viewport = viewport,
+        Theme.box(w, cell, content, { filled = shelf, radius = 8 }) }
+    else
+      button = Button.new { label = item.label, w = w, h = cell, size = 19,
+        primary = item.field == "open_button" or item.field == "find_button", callback = callback, viewport = viewport }
+    end
+    self[item.field] = button
+    action_fields[i] = item.field
+    if i > 1 then table.insert(row, Theme.hspan(gap)) end
+    table.insert(row, button)
+  end
   self.action_rows = { action_fields }
+  self.action_bar = VerticalGroup:new { align = "left", row }
 
   -- The reading row opens Reading history. Its page comes from the newest queued page first, so
   -- offline reading shows at once; otherwise the current read's page. A read edit waiting in the
@@ -603,13 +539,15 @@ function BookDetailDialog:init()
   end
   self.sync_note = self:buildSyncNote(width)
 
-  -- About: three lines at most, so the block is the same height for every book; Read more sits on
-  -- the heading line and opens the whole synopsis on a screen of its own
+  self.active_tab = self.active_tab or "about"
+  local show_about = self.active_tab == "about"
+  local show_related = self.active_tab == "related"
+  -- Give the synopsis room before offering the complete text.
   self.description_text, self.about_more = nil, nil
   local about
-  if summary.description then
+  if show_about and summary.description then
     local clamped, cut = Clamp.text {
-      text = summary.description, face = Theme.face("small"), width = width, lines = ABOUT_LINES,
+      text = summary.description, face = Theme.face("body"), width = width, lines = ABOUT_LINES,
     }
     self.description_text = clamped
     if cut then
@@ -621,13 +559,18 @@ function BookDetailDialog:init()
         end,
       }
     end
-    about = section(_("About"), width, { right = self.about_more })
+    about = VerticalGroup:new { align = "left", Theme.span("m") }
     table.insert(about, clamped)
+    if self.about_more then
+      table.insert(about, Theme.span("s"))
+      table.insert(about, self.about_more)
+    end
   end
 
   -- the genres, one line, with "+N more" for the rest (and the moods and content warnings)
-  local tags = self:tagsBlock(width, viewport, summary.title)
-  local reviews = self:reviewsBlock(width, viewport, book)
+  self.tags_more = nil
+  local tags = show_about and self:tagsBlock(width, viewport, summary.title)
+  self.reviews_heading, self.reviews_section, self.reviews_average, self.reviews_counts = nil, nil, nil, nil
 
   -- Built by appending, never as one table constructor: most things here are
   -- optional, and a nil in the middle of a constructor is a hole that
@@ -640,23 +583,55 @@ function BookDetailDialog:init()
   end
   self.content_group = content
 
-  add(VerticalGroup:new { align = "left", Theme.span("s"), header })
-  add(VerticalGroup:new { align = "left", Theme.span("s"), action_bar })
-  if self.reading_row then add(VerticalGroup:new { align = "left", Theme.span("s"), self.reading_row }) end
+  add(VerticalGroup:new { align = "left", Theme.span("l"), header })
+  if #actions > 0 then add(VerticalGroup:new { align = "left", Theme.span("m"), self.action_bar }) end
+  local activity = VerticalGroup:new { align = "left", Theme.span("m"), Theme.rule(width, true) }
+  addTo(activity, self.reading_row)
+  addTo(activity, self.rating_row)
+  addTo(activity, Theme.rule(width, true))
+  add(activity)
   if self.sync_note then add(VerticalGroup:new { align = "left", Theme.span("s"), self.sync_note }) end
-  -- Reviews comes before About: it is the reader's next decision, while About and Genres describe
-  -- the book. The block is the same widget the heading and Write/Edit callbacks own, moved not copied.
-  add(reviews)
+
+  local nav = HorizontalGroup:new { align = "top" }
+  local labels = { about = _("About"), reviews = _("Reviews"), related = _("Related") }
+  self.tabs = {}
+  for i, key in ipairs({ "about", "reviews", "related" }) do
+    local w = math.floor(width * i / 3) - math.floor(width * (i - 1) / 3)
+    local selected = key == self.active_tab
+    local cell = VerticalGroup:new { align = "left",
+      CenterContainer:new {
+        dimen = Geom:new { w = w, h = Theme.BUTTON_H },
+        Theme.mmdText(labels[key], "strong", 19, { width = w, secondary = not selected }),
+      },
+      selected and Theme.rule(w, true) or Theme.span(Theme.line.firm),
+      selected and Theme.rule(w, true) or Theme.span(Theme.line.firm),
+      Theme.rule(w, true),
+    }
+    local tab = Theme.touchable(cell, w, function()
+      if self.active_tab == key then return end
+      self.active_tab = key
+      if key == "reviews" and self.on_preview and not self.preview_page and not self.preview_loading then
+        self.on_preview(self)
+      else
+        self:refreshState(true)
+      end
+    end, viewport)
+    self.tabs[i], self.tabs[key] = tab, tab
+    table.insert(nav, tab)
+  end
+  add(nav)
+  add(Theme.span("s"))
+  if self.active_tab == "reviews" then add(self:reviewsBlock(width, viewport, book)) end
   add(about)
   add(tags)
 
-  -- Strips of covers, paged with arrows; tapping one opens that book. Below About, so
-  -- the book itself comes first: "More in this series", then "Similar to <title>".
+  -- Only the visible panel should fetch and paint recommendation covers.
   self.carousel, self.similar_carousel = nil, nil
   self.carousel_block, self.similar_block = nil, nil
   local function strip(card, on_open)
     return SeriesCarousel:new {
       card = card,
+      first = self.strip_pages and self.strip_pages[card],
       width = width,
       -- what the scroll area is showing: taps outside it are not ours
       viewport = viewport,
@@ -677,15 +652,15 @@ function BookDetailDialog:init()
     }
   end
   self.build_strip = strip -- setSimilar swaps the "Similar to" strip in place with it
-  if self.series_card then
+  if show_related and self.series_card then
     self.carousel = strip(self.series_card, self.on_open_book)
-    self.carousel_block = section(nil, width)
+    self.carousel_block = VerticalGroup:new { align = "left", Theme.span("s") }
     table.insert(self.carousel_block, self.carousel.widget)
     add(self.carousel_block)
   end
-  if self.similar_card then
+  if show_related and self.similar_card then
     self.similar_carousel = strip(self.similar_card, self.on_open_similar)
-    self.similar_block = section(nil, width)
+    self.similar_block = VerticalGroup:new { align = "left", Theme.span("m") }
     table.insert(self.similar_block, self.similar_carousel.widget)
     add(self.similar_block)
   end
@@ -693,7 +668,7 @@ function BookDetailDialog:init()
   -- Details: the first five rows, each the same height with a dotted rule, then All details for
   -- the rest
   self.meta_rows, self.all_details = {}, nil
-  local extra = Shelf.extraRows(book)
+  local extra = show_about and Shelf.extraRows(book) or {}
   if #extra > 0 then
     local label_width = math.floor(width * 0.32)
     local value_width = width - label_width - Theme.space.m
@@ -738,7 +713,12 @@ function BookDetailDialog:init()
     add(details)
   end
 
-  add(Theme.span("xl"))
+  if show_related and not self.series_card and not self.similar_card then
+    add(Theme.mmdText(_("No related books available."), "text", 18, { width = width, secondary = true }))
+  elseif show_about and not about and not tags and #extra == 0 then
+    add(Theme.mmdText(_("No description available."), "text", 18, { width = width, secondary = true }))
+  end
+  add(Theme.span("xs"))
 
   --[[--
   A full description plus every metadata row overflows a small e-ink screen, so
@@ -779,18 +759,22 @@ function BookDetailDialog:init()
   -- keyboard / d-pad focus: the header's controls, the buttons, the reading row and note, the
   -- reviews section, the carousel's arrows (when it pages), then Close
   self.layout = {}
-  if self.on_shelf then table.insert(self.layout, { self.shelf_tap }) end
-  if self.rating_tap then table.insert(self.layout, { self.rating_tap }) end
-  if #(self.rating_stars or {}) > 0 then table.insert(self.layout, self.rating_stars) end
   for _i, fields in ipairs(self.action_rows or {}) do
     local row = {}
     for _j, field in ipairs(fields) do row[#row + 1] = self[field] end
     if #row > 0 then table.insert(self.layout, row) end
   end
   if self.reading_row then table.insert(self.layout, { self.reading_row }) end
+  if self.rating_tap then table.insert(self.layout, { self.rating_tap }) end
+  if #(self.rating_stars or {}) > 0 then table.insert(self.layout, self.rating_stars) end
   if self.sync_note_button then table.insert(self.layout, { self.sync_note_button }) end
-  if self.reviews_heading then table.insert(self.layout, { self.reviews_heading }) end
+  table.insert(self.layout, { self.tabs.about, self.tabs.reviews, self.tabs.related })
+  if self.about_more then table.insert(self.layout, { self.about_more }) end
+  if self.tags_more then table.insert(self.layout, { self.tags_more }) end
+  if self.all_details then table.insert(self.layout, { self.all_details }) end
   if self.review_button then table.insert(self.layout, { self.review_button }) end
+  if self.reviews_heading then table.insert(self.layout, { self.reviews_heading }) end
+  if self.full_review then table.insert(self.layout, { self.full_review }) end
   for _i, strip in ipairs({ self.carousel or false, self.similar_carousel or false }) do
     if strip and strip.paged then
       table.insert(self.layout, { strip.prev, strip.next })
@@ -812,7 +796,7 @@ function BookDetailDialog:init()
     -- a rebuild that keeps the picture it already has (see setStatus)
     local bb = self.kept_cover
     self.kept_cover = nil
-    self:placeCover(bb, cover_width, cover_height)
+    self:placeCover(bb, cover_width, cover_height, true)
   else
     self:loadCover(summary.cover, cover_width, cover_height)
   end
@@ -907,7 +891,7 @@ function BookDetailDialog:loadCover(cover, width, height)
   self.cover_halt = halt
 end
 
-function BookDetailDialog:placeCover(bb, width, height)
+function BookDetailDialog:placeCover(bb, width, height, reused)
   self.cover_bb = bb
   -- a picture on this screen: its repaints are dithered from now on (see refresh.lua)
   self.dithered = true
@@ -923,6 +907,7 @@ function BookDetailDialog:placeCover(bb, width, height)
       scale_factor = 0,
     },
   }
+  if reused then return end
   -- only the cover's box changed, and it is a picture: drawn dithered
   local cell = self.cover_cell
   Refresh.box(self, function() return cell.dimen end, function() return self.scroll and self.scroll.dimen end, nil, true)
@@ -931,6 +916,11 @@ end
 -- Stop fetching and give back the pictures' memory (the cover, and the
 -- carousel's covers).
 function BookDetailDialog:releaseCover()
+  -- Remember each strip independently across tab changes and sync updates.
+  self.strip_pages = self.strip_pages or setmetatable({}, { __mode = "k" })
+  for _, strip in ipairs({ self.carousel or false, self.similar_carousel or false }) do
+    if strip and not strip.card.loading then self.strip_pages[strip.card] = strip.first end
+  end
   if self.carousel then
     self.carousel:release()
     self.carousel = nil
@@ -959,14 +949,7 @@ function BookDetailDialog:setSeries(card, on_open_book)
   self.series_card = card
   self.on_open_book = on_open_book
 
-  -- The series arrives after the screen is up, and the reader may already have
-  -- scrolled; a rebuild starts a new scroll container at the top, so carry the
-  -- position across.
-  local offset = self.scroll and self.scroll.getScrolledOffset and self.scroll:getScrolledOffset()
-  self:rebuild()
-  if offset and self.scroll and self.scroll.setScrolledOffset then
-    self.scroll:setScrolledOffset(offset)
-  end
+  if self.active_tab == "related" then self:refreshState(true) end
 end
 
 --
@@ -979,6 +962,7 @@ function BookDetailDialog:setSimilar(card, on_open)
   local old = self.similar_carousel
   self.similar_card = card
   self.on_open_similar = on_open
+  if self.active_tab ~= "related" then return end
 
   -- The books arriving where the loading placeholder is: the same size, so swap the strip
   -- in place and redraw just its box, not the whole panel.
@@ -1009,16 +993,12 @@ function BookDetailDialog:setSimilar(card, on_open)
     end
   end
 
-  local offset = self.scroll and self.scroll.getScrolledOffset and self.scroll:getScrolledOffset()
-  self:rebuild()
-  if offset and self.scroll and self.scroll.setScrolledOffset then
-    self.scroll:setScrolledOffset(offset)
-  end
+  self:refreshState(true)
 end
 
 -- Rebuild the whole body from the current state, dropping what it held.
 -- `keep_cover` carries the cover picture across instead of fetching it again.
-function BookDetailDialog:rebuild(keep_cover)
+function BookDetailDialog:rebuild(keep_cover, panel_only)
   local kept = keep_cover and self.cover_bb or nil
   if kept then self.cover_bb = nil end -- so releaseCover does not free it
   -- a rebuild means a new cover box; drop the old picture and any fetch for it
@@ -1031,20 +1011,35 @@ function BookDetailDialog:rebuild(keep_cover)
   self[1] = nil
 
   -- the page is measured again: what it holds may have changed (a status, a series, a rating)
-  self.reserve_gutter = nil
+  if not panel_only then self.reserve_gutter = nil end
   self:init()
-
-  UIManager:setDirty(self, "ui")
+  if not panel_only then UIManager:setDirty(self, "ui") end
 end
 
 --
 -- What waits in the queues changed (an edit was kept, sent, or decided): draw the page again from
 -- the same detail, keeping the cover and where the reader had scrolled to.
-function BookDetailDialog:refreshState()
+function BookDetailDialog:refreshState(panel_only)
   local offset = self.scroll and self.scroll.getScrolledOffset and self.scroll:getScrolledOffset()
-  self:rebuild(true)
+  local tab = panel_only and self.tabs and self.tabs.about
+  local before = tab and Refresh.copy(tab.dimen)
+  local width = self.content_width
+  self:rebuild(true, panel_only)
   if offset and self.scroll and self.scroll.setScrolledOffset then
+    local limit = self.scroll._max_scroll_offset_y
+    if limit and offset.y then offset.y = math.min(offset.y, limit) end
     self.scroll:setScrolledOffset(offset)
+  end
+  if panel_only then
+    -- The scroll indicator can change even if the header stays still.
+    Refresh.region(self, function()
+      local after = self.tabs and self.tabs.about.dimen
+      if not before or not Refresh.valid(after) or before.y ~= after.y or width ~= self.content_width then return end
+      local y = math.max(0, after.y)
+      return { x = 0, y = y, w = self.width, h = self.height - y }
+    end)
+    local gutter = ScrollControl.gutter()
+    UIManager:setDirty(self, "ui", Geom:new { x = self.width - gutter, y = 0, w = gutter, h = self.height })
   end
 end
 
@@ -1060,11 +1055,7 @@ function BookDetailDialog:setStatus(status_id, user_book_id)
   detail.user_book_id = status_id and user_book_id or nil
   if not status_id then detail.user_rating = nil end
 
-  local offset = self.scroll and self.scroll.getScrolledOffset and self.scroll:getScrolledOffset()
-  self:rebuild(true)
-  if offset and self.scroll and self.scroll.setScrolledOffset then
-    self.scroll:setScrolledOffset(offset)
-  end
+  self:refreshState()
 end
 
 --
@@ -1075,11 +1066,7 @@ function BookDetailDialog:setRating(rating)
   self.detail = detail
   detail.user_rating = (tonumber(rating) or 0) > 0 and rating or nil
 
-  local offset = self.scroll and self.scroll.getScrolledOffset and self.scroll:getScrolledOffset()
-  self:rebuild(true)
-  if offset and self.scroll and self.scroll.setScrolledOffset then
-    self.scroll:setScrolledOffset(offset)
-  end
+  self:refreshState()
 end
 
 -- The lists the book is on are known (or changed): `rows` is Lists.membership's
@@ -1091,11 +1078,7 @@ function BookDetailDialog:setLists(rows)
   self.detail = detail
   detail.lists = rows
 
-  local offset = self.scroll and self.scroll.getScrolledOffset and self.scroll:getScrolledOffset()
-  self:rebuild(true)
-  if offset and self.scroll and self.scroll.setScrolledOffset then
-    self.scroll:setScrolledOffset(offset)
-  end
+  self:refreshState()
 end
 
 --
@@ -1111,6 +1094,7 @@ function BookDetailDialog:setDetail(detail)
   self.detail = detail
   self.loading = false
   self:rebuild()
+  if self.active_tab == "reviews" and self.on_preview then self.on_preview(self) end
 end
 
 function BookDetailDialog:onShowDetail()

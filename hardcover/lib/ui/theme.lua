@@ -80,6 +80,7 @@ Theme.BLACK = Blitbuffer.COLOR_BLACK
 -- 0x55: KOReader's own COLOR_DARK_GRAY is 0x88, which washes out on the panel
 Theme.DARK_GREY = Blitbuffer.COLOR_GRAY_5 or Blitbuffer.COLOR_DARK_GRAY
 Theme.WHITE = Blitbuffer.COLOR_WHITE
+Theme.TRACK = Blitbuffer.COLOR_LIGHT_GRAY -- background of distribution bars
 
 -- Secondary text: dark grey by default, pure black when the beta setting asks for it. Every
 -- grey text site goes through here, so the setting reaches all of them. Called when a widget
