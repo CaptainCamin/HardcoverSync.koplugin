@@ -289,6 +289,7 @@ function HardcoverApp:init()
 
   self.menu = HardcoverMenu:new {
     enabled = true,
+    flush_sync = function() self:flushSyncQueue(false) end,
 
     auth = self.auth,
     book_store = self.book_store,
@@ -539,7 +540,8 @@ end
 function HardcoverApp:pageWriteDecision(filename)
   -- A confirmed read can belong to another linked edition. Its pages cannot be
   -- mapped from this file's page count, so do not write progress to that read.
-  if self.state.book_status and self.state.book_status.page_tracking == false then
+  if self.state.book_status and self.state.book_status.page_tracking == false
+    or self.cache and self.cache.editionMismatch and self.cache:editionMismatch(filename) then
     return "block"
   end
   return BookActions.pageWrite(self:effectiveStatusId(filename))
@@ -663,6 +665,7 @@ function HardcoverApp:_handlePageUpdate(filename, mapped_page, immediate, callba
       return
     end
     local result = self.cache:syncPage(filename, mapped_page)
+    if self.menu and self.menu.maybeAskEdition then self.menu:maybeAskEdition() end
     if callback then
       callback(result)
     end
@@ -1108,6 +1111,8 @@ function HardcoverApp:askAboutOpenBook()
     self.asking_about_book = nil
     if self.ui.document ~= document then return end
 
+    if self.menu and self.menu.maybeAskEdition and self.menu:maybeAskEdition() then return end
+
     local resume = self.sync_queue:takeResumePage(file)
     local function offer_jump(page)
       if not page or self.state.jump_offered then return end
@@ -1160,7 +1165,9 @@ function HardcoverApp:offerJumpToCloudPage()
 
   local status = self.state.book_status
   if not (status and status.id and status.status_id == HARDCOVER.STATUS.READING) then return end
-  if status.page_tracking == false then return end
+  if status.page_tracking == false or self.cache and self.cache.editionMismatch and self.cache:editionMismatch(file) then
+    return
+  end
   local reads = status.user_book_reads
   local read = Book:currentRead(reads)
   local cloud_page = read and tonumber(read.progress_pages)
@@ -1772,7 +1779,9 @@ function HardcoverApp:startReadCache()
 
         self.state.process_page_turns = true
       end
-      self:offerJumpToCloudPage()
+      if not (self.menu and self.menu.maybeAskEdition and self.menu:maybeAskEdition()) then
+        self:offerJumpToCloudPage()
+      end
     end,
 
     -- a system event, not something the reader did: a plain toast, not a snackbar

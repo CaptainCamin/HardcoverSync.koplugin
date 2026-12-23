@@ -1299,6 +1299,7 @@ check("a library update that did not land is retried without losing the read", f
   assert(api.records[7].edition_id == 7, "the failed library update changed the record")
   assert(q:flush(api, { user_id = 1 }) == true)
   assert(api.records[7].edition_id == 8, "the library update was not retried")
+  assert(#api.calls == 3 and api.calls[3].op == "updateUserBook", "the retry rewrote the read")
   assert(#q:readActions(7) == 0)
 end)
 
@@ -1403,6 +1404,42 @@ check("keeping a past read's edition converts pages for a moved current read", f
   assert(current.edition_id == 8 and current.progress_pages == 300,
     "the converted page was not applied to the moved read")
   assert(past.edition_id == 9, "the past read's Hardcover edition was overwritten")
+end)
+
+check("queued progress waits for the file's edition choice", function()
+  local q, api = queue(), fakeApi()
+  local file, linked_id = "/books/7.epub", 7
+  local current = { id = 11, edition_id = 8, progress_pages = 40, edition = { pages = 800 } }
+  api.records[7] = record(7, { current }, 2)
+  api.records[7].edition_id = 8
+  local state, snapshot = {}
+  local opts = { user_id = 1, state = state, current_file = file, settings = {
+    readBookSetting = function(_, path, key)
+      assert(path == file and key == "edition_id")
+      return linked_id
+    end,
+    saveShelfSnapshot = function(_, path, book)
+      assert(path == file)
+      snapshot = book
+    end,
+  } }
+  q:enqueuePage(file, { book_id = 7, mapped_page = 649, edition_id = 7, pages = 657 })
+  current.edition_id = nil
+  q:applyPending(file, api.records[7])
+  assert(current.edition_id == nil and current.progress_pages == 40, "shelf edition was ignored")
+  current.edition_id = 8
+  q:applyPending(file, api.records[7])
+  assert(current.edition_id == 8 and current.progress_pages == 40, "queued pages hid the mismatch")
+  assert(not q:flush(api, opts) and #api.calls == 0, "the mismatched page was sent")
+  assert(snapshot == state.book_status and q:waitingCounts(1).waiting == 1)
+  assert(not q:flush(api, opts) and #api.calls == 0, "deferring the choice sent the page")
+  linked_id = 8
+  local lookup = api.findUserBook
+  api.findUserBook = function() return nil, { completed = false } end
+  assert(not q:flush(api, opts) and q:waitingCounts(1).failed == 1)
+  api.findUserBook = lookup
+  assert(q:flush(api, opts))
+  assert(#api.calls == 1 and api.calls[1].edition_id == 8 and api.calls[1].page == 790)
 end)
 
 check("a page in another edition waits for a decision when it cannot be converted", function()

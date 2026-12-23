@@ -178,6 +178,65 @@ local function ratingText(value)
   return value == 0 and _("No rating") or string.format("%.1f", value)
 end
 
+function HardcoverMenu:maybeAskEdition(manual, on_done)
+  local document = self.ui and self.ui.document
+  if not (self.enabled and document and self.cache and self.cache.editionMismatch) then return false end
+  local read, cloud_id = self.cache:editionMismatch(document.file)
+  if not read then return false end
+  if self.state.edition_question then return true end
+
+  local book_id = self.settings:getLinkedBookId()
+  local linked_id = self.settings:getLinkedEditionId()
+  local key = table.concat({ tostring(book_id), tostring(read.id), tostring(linked_id), tostring(cloud_id) }, "/")
+  if not manual and self.state.edition_prompt_document == document and self.state.edition_prompt_key == key then return true end
+  self.state.edition_prompt_document, self.state.edition_prompt_key = document, key
+
+  local picker
+  local function close()
+    self.state.edition_question = nil
+  end
+  local function choose(use_cloud)
+    UIManager:close(picker)
+    Background.run(function()
+      local ok, done, reason = pcall(self.hardcover.resolveEditionMismatch, self.hardcover,
+        document, book_id, linked_id, cloud_id, read.id, use_cloud)
+      close()
+      if not ok or not done then
+        StatusDialogs.error(reason or _("Could not change edition. Try again from the reader panel."))
+      end
+      if on_done then on_done() end
+      if ok and done and self.flush_sync then self.flush_sync() end
+    end)
+  end
+  local function describe(label, format, pages, language)
+    local details = {}
+    if format and format ~= "" then details[#details + 1] = format end
+    if language and language ~= "" then details[#details + 1] = language end
+    pages = tonumber(pages)
+    if pages and pages > 0 then
+      details[#details + 1] = string.format(_("%d pages"), pages)
+    end
+    return #details > 0 and label .. " · " .. table.concat(details, " · ") or label
+  end
+  local cloud = read.edition or {}
+  picker = require("hardcover/lib/ui/picker").new {
+    title = _("Progress paused: editions differ"),
+    rows = {
+      { text = describe(_("Use Hardcover’s edition"),
+          Book:editionFormatName(cloud.edition_format, cloud.reading_format_id), cloud.pages,
+          cloud.language and (cloud.language.language or cloud.language.code2)),
+        primary = true, callback = function() choose(true) end },
+      { text = describe(_("Use KOReader’s edition"), self.settings:getLinkedEditionFormat(), self.settings:pages()),
+        callback = function() choose(false) end },
+      { text = _("Decide later"), callback = function() UIManager:close(picker); close() end },
+    },
+    close_callback = close,
+  }
+  self.state.edition_question = picker
+  UIManager:show(picker)
+  return true
+end
+
 function HardcoverMenu:showReaderPanel()
   if not (self.ui and self.ui.document) then
     StatusDialogs.info(_("Open a book first."))
@@ -236,14 +295,15 @@ function HardcoverMenu:showReaderPanel()
       end,
     }
 
+    local mismatch = self.cache and self.cache.editionMismatch and self.cache:editionMismatch(file)
     local reads = status.user_book_reads
     local read = Book:currentRead(reads)
     local facts = require("hardcover/lib/reader_panel_facts").describe {
       linked = linked,
       status_id = status_id,
       not_on_shelf = not_on_shelf,
-      saved_page = (pending and pending.mapped_page) or (read and read.progress_pages),
-      pages = self.settings:pages(),
+      saved_page = not mismatch and ((pending and pending.mapped_page) or (read and read.progress_pages)) or nil,
+      pages = not mismatch and self.settings:pages() or nil,
       sync_on = self.settings:syncEnabled(),
       status_label = status_id and Shelf.statusLabel(status_id) or nil,
       -- (the emulator scenarios' settings stand-ins have no such method; the facts default to 5)
@@ -269,7 +329,12 @@ function HardcoverMenu:showReaderPanel()
     -- the mid-book actions, as in the mock. The edition and the link are changed from the book's
     -- page (its Edition button; see showLinkActions)
     if linked then
-      add(_("Progress"), pages_item, { icon = "sync" })
+      if mismatch then
+        actions[#actions + 1] = { text = _("Choose edition"), icon = "sync",
+          enabled = self.enabled, run = function() self:maybeAskEdition(true, shim.updateItems) end }
+      else
+        add(_("Progress"), pages_item, { icon = "sync" })
+      end
       add(_("Status"), status_item, { icon = "shelf" })
       add(_("Rate"), rating_item, { icon = "star" })
       actions[#actions + 1] = {
@@ -344,7 +409,7 @@ function HardcoverMenu:showReaderPanel()
       message = facts.message,
       pills = {},
       menu = { title = _("Settings"), rows = menu_rows },
-      line = facts.line,
+      line = mismatch and _("Progress sync paused") or facts.line,
       shelf = facts.shelf,
       shelf_action = shelf_action,
       hint = facts.hint,
@@ -372,13 +437,17 @@ function HardcoverMenu:showReaderPanel()
       local reads = status.user_book_reads
       local read = Book:currentRead(reads)
       return table.concat({ tostring(status.status_id), tostring(status.rating),
-        tostring(read and read.progress_pages) }, "|")
+        tostring(read and read.finished_at), tostring(read and read.progress_pages),
+        tostring(read and read.edition_id), tostring(status.edition_id) }, "|")
     end
     local before = signature()
     Background.run(function()
       self.cache:cacheUserBook()
       -- redraw only when the answer changed what the panel shows
-      if panel and UIManager:isWidgetShown(panel) and signature() ~= before then panel:render() end
+      if panel and UIManager:isWidgetShown(panel) then
+        if signature() ~= before then panel:render() end
+        self:maybeAskEdition(nil, shim.updateItems)
+      end
     end)
   end
   return panel
@@ -445,14 +514,30 @@ function HardcoverMenu:getSubMenuItems(book_view)
         return self.enabled and self.settings:bookLinked()
       end,
       callback = function(menu_instance)
-        -- The edition belongs to one read now, so the history opens on the current read's form.
-        -- A linked book with no read has no form to open: fall back to the link picker, which can
-        -- still choose the book's edition without losing the link.
+        if self:maybeAskEdition(true, function() menu_instance:updateItems() end) then return end
+        -- Edit the current read when there is one; otherwise choose an edition for the link.
         local status = self.state and self.state.book_status
         if status and status.id and Book:currentRead(status.user_book_reads) then
           self.dialog_manager:showLinkedReadHistory { edit_current = true }
         else
-          self.hardcover:showLinkBookDialog(true, function() menu_instance:updateItems() end)
+          local book_id = self.settings:getLinkedBookId()
+          self.dialog_manager:buildLoadingSearchDialog(
+            _("Select edition"),
+            function(callback)
+              Api:findEditionsAsync(book_id, User:getId(), callback)
+            end,
+            { edition_id = self.settings:getLinkedEditionId() },
+            function(edition)
+              Background.run(function()
+                if self.settings:getLinkedBookId() == book_id and self.hardcover:linkBook(edition) then
+                  menu_instance:updateItems()
+                end
+              end)
+            end,
+            nil,
+            nil,
+            true
+          )
         end
       end,
       keep_menu_open = true,
@@ -1708,6 +1793,7 @@ function HardcoverMenu:refreshReaderPanel()
 end
 
 function HardcoverMenu:savePage(current_read, edition_page, menu_instance)
+  if self:maybeAskEdition(true, function() menu_instance:updateItems() end) then return end
   Background.run(function()
     local result
 
@@ -1715,7 +1801,35 @@ function HardcoverMenu:savePage(current_read, edition_page, menu_instance)
     -- (a read made offline has no id yet, and a book set to Reading offline no user book: the
     -- queue creates both when it is sent, so there is nothing to ask Hardcover about yet)
     local file = self.ui and self.ui.document and self.ui.document.file
+    if file and self.cache and self.cache.editionMismatch and self.cache:editionMismatch(file) then return end
     local pending = file and self.sync_queue and self.sync_queue:hasPending(file)
+    if Network.connected() and not pending then
+      local linked_id = self.settings and self.settings.getLinkedEditionId and self.settings:getLinkedEditionId()
+      if linked_id then
+        local document = self.ui.document
+        local book_id = self.settings:getLinkedBookId()
+        local found, err = Api:findUserBook(book_id, User:getId())
+        if self.ui.document ~= document or self.settings:getLinkedBookId() ~= book_id
+          or self.settings:getLinkedEditionId() ~= linked_id then return end
+        if err then
+          pending = true
+        elseif not (found and found.id) then
+          StatusDialogs.error(_("The current Hardcover read could not be found."))
+          return
+        else
+          self.state.book_status = found
+          self.cache:saveSnapshot(file, found)
+          if self:maybeAskEdition(true, function() menu_instance:updateItems() end) then return end
+          local latest = Book:currentRead(found.user_book_reads)
+          if current_read and current_read.id and (not latest or latest.id ~= current_read.id or latest.finished_at) then
+            StatusDialogs.error(_("The current Hardcover read changed. Open Progress again."))
+            return
+          end
+          current_read = latest
+          pending = self.sync_queue and self.sync_queue:hasPending(file)
+        end
+      end
+    end
     if Network.connected() and not pending then
       if current_read and current_read.id then
         result = Api:updatePage(current_read.id, current_read.edition_id, edition_page,
@@ -1931,6 +2045,7 @@ function HardcoverMenu:getStatusSubMenuItems()
         return self.enabled and self:currentStatusId() == HARDCOVER.STATUS.READING
       end,
       callback = function(menu_instance)
+        if self:maybeAskEdition(true, function() menu_instance:updateItems() end) then return end
         local reads = self.state.book_status.user_book_reads
         local current_read = Book:currentRead(reads)
         local last_hardcover_page = current_read and current_read.progress_pages or 0

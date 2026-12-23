@@ -47,6 +47,8 @@ for _, case in ipairs({
   end)
 end
 
+require("hardcover/lib/user").getId = function() return 1 end
+
 KB.check("an online page update that hits a 502 is queued, not lost", function()
   reply = { code = 502, body = "<html>Bad gateway</html>" }
   local q = KB.newQueue()

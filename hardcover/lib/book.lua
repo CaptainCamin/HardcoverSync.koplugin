@@ -42,6 +42,17 @@ function Book:currentRead(reads)
   return latest
 end
 
+-- The current read owns its progress units. The shelf edition is the
+-- fallback for a current read that has no edition of its own.
+function Book:editionMismatch(status, linked_edition)
+  local read = status and self:currentRead(status.user_book_reads)
+  if not (read and tonumber(read.id) and not read.finished_at) then return end
+  local cloud_edition = read.edition_id or status.edition_id
+  if linked_edition and cloud_edition and tostring(linked_edition) ~= tostring(cloud_edition) then
+    return read, cloud_edition
+  end
+end
+
 function Book:readingFormat(format_id)
   if not format_id then
     return

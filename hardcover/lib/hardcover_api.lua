@@ -131,6 +131,7 @@ fragment UserBookParts on user_books {
       id
       pages
       edition_format
+      language { code2 language }
       reading_format_id
       audio_seconds
     }

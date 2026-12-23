@@ -37,7 +37,7 @@ function HardcoverSearchDialog:init()
 end
 
 -- A row of the picker: the title with its year, and under it the author. On the edition picker the second
--- line is the format and pages instead, since the author is the same for every edition. The chosen row is
+-- line shows the format, language and pages, since the author is the same for every edition. The chosen row is
 -- marked. (Decided by the picker, not by the row: the link-book lookup can return an edition too.)
 function HardcoverSearchDialog:createListItem(book)
   local row = ListRow.row(book, { compatibility_mode = false })
@@ -46,6 +46,7 @@ function HardcoverSearchDialog:createListItem(book)
   if self.edition_rows then
     local parts = {}
     if row.filetype then parts[#parts + 1] = row.filetype end
+    if row.language then parts[#parts + 1] = row.language end
     if row.pages then parts[#parts + 1] = string.format(_("%d pages"), row.pages) end
     row.detail = #parts > 0 and table.concat(parts, " \194\183 ") or nil
   end
