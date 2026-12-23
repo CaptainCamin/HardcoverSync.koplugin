@@ -219,6 +219,7 @@ function HardcoverApp:init()
   end
 
   self.cache = Cache:new {
+    read_store = self.read_store,
     settings = self.settings,
     state = self.state,
     sync_queue = self.sync_queue,
@@ -321,6 +322,12 @@ function HardcoverApp:init()
       BookshelfSources.changed(self)
     end,
   }
+
+  if not self.settings:readSetting(SETTING.EDITIONS_OFFERED) then
+    UIManager:nextTick(function() self.menu:offerOfflineEditions() end)
+  elseif self.settings:readSetting(SETTING.EDITIONS_PENDING) then
+    UIManager:nextTick(function() self.menu:resumeEditionDownload() end)
+  end
 
   -- Register optional Bookshelf sources when its source API is available.
   if not BookshelfSources.register(self) then
@@ -965,6 +972,7 @@ function HardcoverApp:onNetworkDisconnecting()
 end
 
 function HardcoverApp:onNetworkConnected()
+  if self.menu and self.menu.resumeEditionDownload then self.menu:resumeEditionDownload() end
   if self.ui.document and self.settings:syncEnabled() and not self.state.read_cache_started then
     --logger.warn("HARDCOVER on connected", self.state.read_cache_started)
 

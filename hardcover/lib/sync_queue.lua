@@ -580,7 +580,12 @@ function SyncQueue:enqueueStatus(filepath, payload)
   -- The day the book was finished, kept so a sync on a later day does not become the finish date
   local at = os.time()
   local finished_date = payload.status_id == HARDCOVER.STATUS.FINISHED and os.date("%Y-%m-%d", at) or nil
-  Actions.status(entry, payload.status_id, at, finished_date, reread)
+  local action = Actions.status(entry, payload.status_id, at, finished_date, reread)
+  if payload.shelf_edition then
+    action.shelf_edition = payload.edition_id
+    action.shelf_record = payload.user_book_id
+    action.finished_date = nil
+  end
   if reread then
     entry.read_id, entry.started_at = nil, nil
     entry.first_page_date = os.date("%Y-%m-%d", at)
@@ -1495,6 +1500,21 @@ end
 -- The status request and its remaining date/page writes are separate durable steps. Keep the
 -- pre-request identity too: a lost response must not turn a remotely finished read into a reread.
 function SyncQueue:_sendStatus(api, key, entry, op, user_book, status, info)
+  if op.shelf_edition then
+    if not hasUserBook(user_book) or user_book.id ~= op.shelf_record then
+      return holdChangedReading(self, entry)
+    end
+    local read = Book:currentRead(user_book.user_book_reads)
+    if read and not read.finished_at then
+      -- A new active read owns the edition. Let the reader resolve any mismatch.
+      return user_book
+    end
+    if tonumber(user_book.edition_id) == tonumber(op.shelf_edition) then return user_book end
+    local result, err = api:updateUserBook(info.book_id, user_book.status_id,
+      user_book.privacy_setting_id, op.shelf_edition)
+    if hasUserBook(result) then self.last_flush_sent = true end
+    return result, err
+  end
   if op.status_sent then
     if not hasUserBook(user_book) or user_book.id ~= entry.user_book_id then
       return holdChangedReading(self, entry)

@@ -44,7 +44,8 @@ function Cache:hydrateBookStatus(filename)
     book_status = self.sync_queue:applyPending(filename, book_status)
     local read = Book:currentRead(book_status.user_book_reads)
     if book_status.page_tracking == false and read and self.sync_queue.pendingEditionMove
-        and self.sync_queue:pendingEditionMove(filename, read.id, book_status.edition_id) then
+        and self.sync_queue:pendingEditionMove(filename, read.id,
+          self.settings:readBookSetting(filename, "edition_id") or book_status.edition_id) then
       -- The read will move to this file's edition before its queued pages replay.
       book_status.page_tracking = true
     end
@@ -114,7 +115,11 @@ function Cache:queueMeta(filename)
 end
 
 function Cache:editionMismatch(filename, status)
-  return Book:editionMismatch(status or self.state.book_status, self.settings:readBookSetting(filename, "edition_id"))
+  local linked = self.settings:readBookSetting(filename, "edition_id")
+  local read, cloud = Book:editionMismatch(status or self.state.book_status, linked)
+  if read and self.sync_queue and self.sync_queue.pendingEditionMove
+    and self.sync_queue:pendingEditionMove(filename, read.id, linked) then return end
+  return read, cloud
 end
 
 function Cache:syncPage(filename, mapped_page)
@@ -312,7 +317,20 @@ end
 
 function Cache:cacheUserBook()
   local file = self.settings:getFilePath()
-  local status, errors = Api:findUserBook(self.settings:getLinkedBookId(), User:getId())
+  local book_id, user_id = self.settings:getLinkedBookId(), User:getId()
+  local status, errors = Api:findUserBook(book_id, user_id)
+  if not errors and self.read_store and book_id and user_id then
+    local saved = self.read_store:get(user_id, book_id)
+    local reads = status and status.user_book_reads or {}
+    self.read_store:put(user_id, book_id, reads)
+    if not (saved and saved.editions and #saved.editions > 0) then
+      Api:findEditionsAsync(book_id, user_id, true, function(rows)
+        if rows and #rows > 0 and User.settings and User.settings:readSetting(SETTING.USER_ID) == user_id then
+          self.read_store:putEditions(user_id, book_id, rows)
+        end
+      end)
+    end
+  end
   if status and status.id then
     self.state.book_status = status
     self.state.book_status_fetched = true

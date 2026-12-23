@@ -67,6 +67,13 @@ check("a newer save replaces the old one", function()
   clock = 5000
 end)
 
+check("downloading editions does not invent an empty reading history", function()
+  local reads = store()
+  assert(reads:putEditions(1, 10, { { edition_id = 7 } }))
+  local saved = reads:get(1, 10)
+  assert(saved.reads == nil and saved.checked_at == nil and saved.editions[1].edition_id == 7)
+end)
+
 check("editions are kept with the reads, and a reads-only save keeps them", function()
   local reads = store()
   local editions = { { edition_id = 7, pages = 304, edition_format = "Paperback" },

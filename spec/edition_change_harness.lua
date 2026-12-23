@@ -286,6 +286,33 @@ check("choosing KOReader's edition moves the current read using the confirmed pa
   assert(store.edition_id == 10 and h.state.book_status.user_book_reads[1].progress_pages == 90)
 end)
 
+check("offline mismatch choices use saved editions and queue the converted read", function()
+  local status = shelvedStatus()
+  status.status_id = 2
+  status.user_book_reads[1].edition_id = 20
+  local h, store, queue = newLink { status = status }
+  local edit
+  queue.enqueueReadEdit = function(_, file, payload)
+    assert(file == FILE)
+    edit = payload
+    return {}
+  end
+  h.settings.getLinkedEditionFormat = function() return "Physical Book" end
+  h.settings.getLinkedTitle = function() return store.title end
+  h.dialog_manager = {
+    read_store = { get = function() return { editions = { newBook() } } end },
+    applyEditionLink = function(_, file, row, id)
+      assert(file == FILE and id == 20)
+      store.edition_id, store.pages = id, row.pages
+    end,
+  }
+  assert(h:resolveSavedEdition(h.ui.document, 7, 10, 20, 77, false))
+  assert(edit.current and edit.change.progress_pages == 90 and edit.change.edition_id == 10)
+  assert(edit.base.progress_pages == 120 and edit.base.edition_id == 20)
+  assert(h:resolveSavedEdition(h.ui.document, 7, 10, 20, 77, true))
+  assert(store.edition_id == 20 and store.pages == 400)
+end)
+
 check("a failed shelf move leaves a durable edition retry without a page write", function()
   local status = shelvedStatus()
   status.status_id, status.edition_id = 2, 20

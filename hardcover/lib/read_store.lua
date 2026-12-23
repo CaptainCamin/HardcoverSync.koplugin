@@ -26,6 +26,8 @@ end
 function ReadStore:get(user_id, book_id)
   if not self.db then return nil end
   local saved = Codec.decode(self.db:getBlob(key(user_id, book_id)))
+  -- Downloading editions alone says nothing about the user's reading history.
+  if saved and type(saved.editions) == "table" and saved.reads == nil then return saved end
   if saved and type(saved.reads) == "table" and type(saved.checked_at) == "number" then
     return saved
   end
@@ -45,9 +47,11 @@ end
 
 -- The edition picker's rows changed. The reads and their checked time stay as they were.
 function ReadStore:putEditions(user_id, book_id, editions)
-  if type(editions) ~= "table" then return false end
-  local saved = self:get(user_id, book_id)
-  return self:put(user_id, book_id, saved and saved.reads or {}, editions)
+  if not self.db or type(editions) ~= "table" then return false end
+  local saved = self:get(user_id, book_id) or {}
+  saved.editions = editions
+  local text = Codec.encode(saved)
+  return text and self.db:putBlob(key(user_id, book_id), text) or false
 end
 
 -- Signing out forgets every account's saved reads, like the rest of the library cache. A store

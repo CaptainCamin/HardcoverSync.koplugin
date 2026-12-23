@@ -1406,6 +1406,19 @@ check("keeping a past read's edition converts pages for a moved current read", f
   assert(past.edition_id == 9, "the past read's Hardcover edition was overwritten")
 end)
 
+check("an offline shelf edition change preserves the latest shelf and privacy", function()
+  local q, api = queue(), fakeApi()
+  local book = record(7, {}, 4)
+  book.edition_id, book.privacy_setting_id = 10, 3
+  api.records[7] = book
+  q:enqueueStatus("/books/7.epub", { book_id = 7, user_book_id = book.id,
+    status_id = 1, from_status_id = 1, edition_id = 11, shelf_edition = true })
+  api.fail_user_book = true
+  assert(not q:flush(api, { user_id = 1 }) and q:hasPending(7))
+  assert(q:flush(api, { user_id = 1 }))
+  assert(book.edition_id == 11 and book.status_id == 4 and book.privacy_setting_id == 3)
+end)
+
 check("queued progress waits for the file's edition choice", function()
   local q, api = queue(), fakeApi()
   local file, linked_id = "/books/7.epub", 7

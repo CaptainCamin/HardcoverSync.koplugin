@@ -173,7 +173,7 @@ function Hardcover:moveEdition(filename, book, edition_id, old_pages)
   local status = self.state.book_status
   if status.id then
     local read = Book:currentRead(status.user_book_reads)
-    if read and read.id then
+    if read and read.id and not read.finished_at then
       local user_book = ReadSender.moveEdition(Api, {
         read_id = read.id, book_id = book.book_id, edition_id = edition_id,
         fields = {}, page = ReadHistory.convertPage(read.progress_pages, old_pages, book.pages),
@@ -192,6 +192,53 @@ function Hardcover:moveEdition(filename, book, edition_id, old_pages)
     end
   end
 
+  return true
+end
+
+-- Offline, use the last confirmed read as the edit base. Replay checks
+-- that base again before changing the read on Hardcover.
+function Hardcover:resolveSavedEdition(document, book_id, linked_id, cloud_id, read_id, use_cloud)
+  local status = self.state.book_status
+  local read, current_id = Book:editionMismatch(status, linked_id)
+  if self.ui.document ~= document or self.settings:getLinkedBookId() ~= book_id
+    or self.settings:getLinkedEditionId() ~= linked_id or not read or read.id ~= read_id
+    or current_id ~= cloud_id then return false end
+  local user_id = User:getId()
+  local store = self.dialog_manager.read_store
+  local saved = store and store:get(user_id, book_id)
+  local cloud = read.edition
+  for _, row in ipairs(saved and saved.editions or {}) do
+    if tonumber(row.edition_id) == tonumber(cloud_id) then cloud = row; break end
+  end
+  if not cloud then return false, _("Connect once to download this book’s editions.") end
+  local file = document.file
+  if use_cloud then
+    self.dialog_manager:applyEditionLink(file, cloud, cloud_id, book_id)
+  else
+    local queue = self.cache.sync_queue
+    if queue:hasPending(book_id) then return false, _("Sync pending changes before changing edition.") end
+    local pages, old_pages = tonumber(self.settings:pages()), tonumber(cloud.pages)
+    local page = tonumber(read.progress_pages)
+    if page and page > 0 then
+      if not (pages and pages > 0 and old_pages and old_pages > 0) then
+        return false, _("Both page counts are needed to move progress.")
+      end
+      page = ReadHistory.convertPage(page, old_pages, pages)
+    end
+    local format = self.settings:getLinkedEditionFormat()
+    local entry = queue:enqueueReadEdit(file, {
+      kind = "read_edition", current = true, user_id = user_id, book_id = book_id,
+      user_book_id = status.id, read_id = read.id, title = self.settings:getLinkedTitle(),
+      base = { id = read.id, started_at = read.started_at, edition_id = read.edition_id,
+        progress_pages = read.progress_pages },
+      change = { edition_id = linked_id, progress_pages = page },
+      old_edition_id = cloud_id, old_pages = old_pages, old_format = cloud.edition_format,
+      new_pages = pages, edition_format = format,
+      edition = { edition_id = linked_id, pages = pages, edition_format = format },
+    })
+    if not entry then return false end
+  end
+  status.page_tracking = true
   return true
 end
 

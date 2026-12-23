@@ -100,7 +100,8 @@ local Background = real_require("hardcover/lib/background")
 local original_find, original_get_id, original_run = Api.findEditionsAsync, User.getId, Background.run
 local fetched_book, fetched_user, picker, linked, refreshed
 local edition = { book_id = 7, edition_id = 11, language = { language = "Italian" } }
-Api.findEditionsAsync = function(_, book_id, user_id, callback)
+online = true
+Api.findEditionsAsync = function(_, book_id, user_id, _, callback)
   fetched_book, fetched_user = book_id, user_id
   callback({ edition })
 end
@@ -126,6 +127,25 @@ r.check("Change edition opens the linked book's editions", change_ok and picker
   and picker.edition_rows and picker.search == nil and fetched_book == 7 and fetched_user == 42, change_err)
 r.check("Selecting another edition updates the existing link", linked == edition and refreshed == true)
 
+online = false
+local applied
+menu.ui = { document = { file = "/books/a.epub" } }
+menu.dialog_manager.read_store = { get = function(_, user_id, book_id)
+  assert(user_id == 42 and book_id == 7)
+  return { editions = { { reading_format_id = 2 }, edition } }
+end }
+menu.dialog_manager.applyEditionLink = function(_, file, row, id, book_id)
+  applied = file == "/books/a.epub" and row == edition and id == 11 and book_id == 7
+end
+local notices = real_require("hardcover/lib/ui/status_dialogs")
+local old_info = notices.info
+notices.info = function() end
+Api.findEditionsAsync = function() error("offline picker used the network") end
+dialog.items[1].callback(menu_instance)
+r.check("Offline selection uses saved non-audio editions for the linked book", applied)
+notices.info = old_info
+online = true
+
 local edit_current
 menu.state.book_status = { id = 70, user_book_reads = { { id = 71 } } }
 menu.dialog_manager.showLinkedReadHistory = function(_, opts) edit_current = opts.edit_current end
@@ -139,6 +159,7 @@ Api.findEditionsAsync, User.getId, Background.run = original_find, original_get_
 package.preload["hardcover/lib/ui/picker"] = function()
   return { new = function(opts) dialog = opts; return opts end }
 end
+online = true
 local edition_menu = newMenu()
 edition_menu.ui = { document = { file = "/books/a.epub" } }
 edition_menu.cache = {
@@ -160,6 +181,47 @@ r.check("The reader can reopen the edition choice", edition_menu:maybeAskEdition
 dialog.rows[1].callback()
 r.check("The primary choice uses Hardcover's edition", picked == true)
 Background.run = original_run
+
+local upgrade = newMenu()
+local prefs = { books = { a = { book_id = 7 }, b = { book_id = "7" }, c = { book_id = 8 } }, user_id = 42 }
+upgrade.settings.readSetting = function(_, key) return prefs[key] end
+upgrade.settings.updateSetting = function(_, key, value) prefs[key] = value end
+local prompt, downloads, saved
+downloads = 0
+notices.confirm = function(opts) assert(not prompt); prompt = opts end
+upgrade.dialog_manager = { read_store = {
+  get = function(_, user, id)
+    assert(user == 42)
+    if id == 8 then return { editions = { edition } } end
+  end,
+  putEditions = function(_, user, id, rows)
+    saved = user == 42 and id == 7 and rows[1] == edition
+    return saved
+  end,
+} }
+Api.findEditions = function(_, id, user, audio)
+  assert(id == 7 and user == 42 and audio)
+  downloads = downloads + 1
+  return { edition }
+end
+upgrade.runScan = function(_, scan, opts)
+  while not opts.done(scan) do opts.step(scan) end
+  assert(scan.saved == 2)
+end
+upgrade:offerOfflineEditions()
+upgrade:offerOfflineEditions()
+r.check("Upgrade asks once before downloading linked editions", prompt and downloads == 0)
+online = false
+notices.info = function() end
+prompt.ok_callback()
+r.check("Offline acceptance waits for reconnect", downloads == 0 and prefs.offline_editions_pending == 42)
+online = true
+upgrade:resumeEditionDownload()
+upgrade:resumeEditionDownload()
+r.check("Download skips duplicate links and cached editions", saved and downloads == 1)
+prompt, prefs = nil, {}
+upgrade:offerOfflineEditions()
+r.check("New installations skip the upgrade notice", not prompt)
 
 -- Unlink only forgets the link on this device: a confirm, then a local settings write.
 -- It must work with no connection and must not call the API.
