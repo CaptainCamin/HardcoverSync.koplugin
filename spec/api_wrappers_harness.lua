@@ -437,6 +437,33 @@ check("deleteRead removes one read, never the whole library record", function()
   assert(failed == nil and err.status == 503, "an outage must remain retryable")
 end)
 
+check("offline edition batches keep preferred editions first and books separate", function()
+  local original = Api.query
+  local calls = 0
+  Api.query = function(_, query, args)
+    calls = calls + 1
+    if query:find("languages {") then
+      return { languages = { { id = 1, code2 = "en" }, { id = 9, code2 = "it" } } }
+    end
+    assert(args.userId == 42 and #args.ids == 3 and query:find("cached_image"))
+    assert(query:find("{book_id: {_eq: 7}, language_id: {_in: [1,9]}", 1, true))
+    assert(query:find("{book_id: {_eq: 9}}", 1, true))
+    assert(query:find("editions(where: {_or:", 1, true))
+    return {
+      user_books = { { edition_id = 22 }, {} },
+      editions = { { id = 11, book_id = 7, reading_format_id = 4, users_count = 100 },
+        { id = 22, book_id = 7, pages = 300, users_count = 1, cached_image = { url = "cover.jpg" } },
+        { id = 33, book_id = 9, reading_format_id = 2, audio_seconds = 1200 } },
+    }
+  end
+  local result = Api:findEditionBatch({ 7, 8, 9 }, 42, { [7] = { en = true, it = true } })
+  Api.query = original
+  assert(calls == 2 and result[8] == nil)
+  assert(result[7][1].edition_id == 22 and result[7][1].pages == 300)
+  assert(result[7][1].cached_image.url == "cover.jpg")
+  assert(result[9][1].book_id == 9 and result[9][1].audio_seconds == 1200)
+end)
+
 check("findEditions can include audiobooks, with their length", function()
   local original = Api.query
   local seen

@@ -969,7 +969,10 @@ function HardcoverMenu:runScan(scan, opts)
     while not opts.done(scan) do
       local used_network = opts.step(scan)
       rounds = rounds + 1
-      if used_network or rounds % 10 == 0 then showProgress() end
+      if used_network or rounds % 10 == 0 or scan.refresh_progress then
+        scan.refresh_progress = nil
+        showProgress()
+      end
       Background.sleep(used_network and opts.rate or 0)
     end
     closeProgress()
@@ -1052,44 +1055,105 @@ function HardcoverMenu:downloadEditions()
   if self.settings:readSetting(SETTING.EDITIONS_PENDING) then
     self.settings:updateSetting(SETTING.EDITIONS_PENDING, false)
   end
-  local ids, seen = {}, {}
-  for _, link in pairs(self.settings:readSetting(SETTING.BOOKS) or {}) do
+  local Languages = require("hardcover/lib/edition_languages")
+  local ids, files = {}, {}
+  local links = self.settings:readSetting(SETTING.BOOKS) or {}
+  for file, link in pairs(links) do
     local id = type(link) == "table" and tonumber(link.book_id)
-    if id and not seen[id] then
-      seen[id] = true
-      ids[#ids + 1] = id
+    if id then
+      if not files[id] then
+        files[id] = {}
+        ids[#ids + 1] = id
+      end
+      table.insert(files[id], file)
     end
   end
   if #ids == 0 then return StatusDialogs.info(_("No linked books.")) end
   local function active()
     return Network.connected() and self.settings:readSetting(SETTING.USER_ID) == user_id
   end
-  self:runScan({ index = 0, saved = 0 }, {
+  local pending, languages = {}, {}
+  local missing, failed, unsaved = {}, {}, {}
+  local function label(id)
+    local file = files[id][1]
+    return links[file].title or tostring(file):match("[^/]+$") or tostring(id)
+  end
+  self:runScan({ index = 0, saved = 0, attempted = 0 }, {
     heading = _("Downloading editions"),
-    rate = 3, -- findEditions makes up to two requests per book
-    done = function(scan) return scan.cancelled or scan.index >= #ids or not active() end,
+    rate = 2,
+    done = function(scan)
+      return scan.cancelled or not active() or (scan.index == #ids and scan.attempted == #pending)
+    end,
     step = function(scan)
-      scan.index = scan.index + 1
-      local id = ids[scan.index]
-      local cached = store:get(user_id, id)
-      if cached and cached.editions and #cached.editions > 0 then
-        scan.saved = scan.saved + 1
+      -- Check in short chunks so Stop works even when reading file metadata.
+      if scan.index < #ids then
+        for i = scan.index + 1, math.min(scan.index + 25, #ids) do
+          scan.index = i
+          local id = ids[i]
+          local cached = store:get(user_id, id)
+          local codes = {}
+          if not cached or not cached.editions or #cached.editions == 0 or cached.edition_languages then
+            for _, file in ipairs(files[id]) do
+              local language = Languages.file(file, links[file], self.ui)
+              if language then codes[language] = true end
+            end
+          end
+          if Languages.covers(cached, codes) then
+            scan.saved = scan.saved + 1
+          else
+            pending[#pending + 1] = id
+            languages[id] = codes
+          end
+        end
+        scan.refresh_progress = scan.index == #ids
         return false
       end
-      local ok, rows = pcall(Api.findEditions, Api, id, user_id, true)
-      if ok and rows and #rows > 0 and active() and store:putEditions(user_id, id, rows) then
-        scan.saved = scan.saved + 1
+      local batch = {}
+      for i = scan.attempted + 1, math.min(scan.attempted + 20, #pending) do
+        batch[#batch + 1] = pending[i]
+      end
+      local ok, results, err = pcall(Api.findEditionBatch, Api, batch, user_id, languages)
+      if scan.cancelled or not active() then return true end
+      if type(err) == "table" and err.status == 429 then
+        scan.cancelled, scan.limited = true, true
+        return true
+      end
+      for _, id in ipairs(batch) do
+        scan.attempted = scan.attempted + 1
+        local rows = ok and results and results[id]
+        if not ok or not results then
+          failed[#failed + 1] = label(id)
+        elseif not rows or #rows == 0 then
+          missing[#missing + 1] = label(id)
+        elseif store:putEditions(user_id, id, rows, languages[id]) then
+          scan.saved = scan.saved + 1
+        else
+          unsaved[#unsaved + 1] = label(id)
+        end
       end
       return true
     end,
     progress = function(scan)
-      return T(_("Checked %1 of %2 books"), tostring(scan.index), tostring(#ids))
+      if scan.index < #ids then return _("Checking saved editions…") end
+      return T(_("Editions available offline for %1 of %2 linked books."), tostring(scan.saved), tostring(#ids))
     end,
-    fraction = function(scan) return scan.index / #ids end,
+    fraction = function(scan) return scan.saved / #ids end,
     on_finish = function(scan)
       local text = T(_("Editions available offline for %1 of %2 linked books."), tostring(scan.saved), tostring(#ids))
-      if scan.saved < #ids then
-        text = text .. " " .. _("Run Download editions again to retry the remaining books.")
+      if scan.index < #ids then
+        return StatusDialogs.report(_("Stopped checking saved editions. Existing downloads are unchanged."))
+      end
+      local function add(message, books)
+        if #books == 0 then return end
+        local names = table.concat(books, ", ", 1, math.min(8, #books))
+        text = text .. "\n" .. T(message, tostring(#books)) .. " " .. names .. (#books > 8 and "…" or "")
+      end
+      add(_("%1 books had no matching editions. Check the link and book language."), missing)
+      add(_("Download failed for %1 books."), failed)
+      add(_("Could not save editions for %1 books."), unsaved)
+      if scan.limited then text = text .. "\n" .. _("Hardcover rate limit reached.") end
+      if scan.attempted < #pending or #failed + #unsaved > 0 then
+        text = text .. "\n" .. _("Run Download editions again to retry the remaining books.")
       end
       StatusDialogs.report(text)
     end,

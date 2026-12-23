@@ -183,9 +183,10 @@ r.check("The primary choice uses Hardcover's edition", picked == true)
 Background.run = original_run
 
 local upgrade = newMenu()
-local prefs = { books = { a = { book_id = 7 }, b = { book_id = "7" }, c = { book_id = 8 } }, user_id = 42 }
+local prefs = { books = { a = { book_id = 7, file_language = "en-US" }, b = { book_id = "7", file_language = "it", edition_language = "en" }, c = { book_id = 8 } }, user_id = 42 }
 upgrade.settings.readSetting = function(_, key) return prefs[key] end
 upgrade.settings.updateSetting = function(_, key, value) prefs[key] = value end
+for id = 9, 28 do prefs.books[id] = { book_id = id } end
 local prompt, downloads, saved
 downloads = 0
 notices.confirm = function(opts) assert(not prompt); prompt = opts end
@@ -195,18 +196,22 @@ upgrade.dialog_manager = { read_store = {
     if id == 8 then return { editions = { edition } } end
   end,
   putEditions = function(_, user, id, rows)
-    saved = user == 42 and id == 7 and rows[1] == edition
-    return saved
+    assert(user == 42 and id ~= 8 and rows[1].book_id == id)
+    saved = true
+    return true
   end,
 } }
-Api.findEditions = function(_, id, user, audio)
-  assert(id == 7 and user == 42 and audio)
+Api.findEditionBatch = function(_, ids, user, languages)
+  if languages[7] then assert(languages[7].en and languages[7].it) end
+  assert(#ids == (downloads == 0 and 20 or 1) and user == 42)
   downloads = downloads + 1
-  return { edition }
+  local results = {}
+  for _, id in ipairs(ids) do results[id] = { { book_id = id } } end
+  return results
 end
 upgrade.runScan = function(_, scan, opts)
   while not opts.done(scan) do opts.step(scan) end
-  assert(scan.saved == 2)
+  assert(scan.saved == 22)
 end
 upgrade:offerOfflineEditions()
 upgrade:offerOfflineEditions()
@@ -218,10 +223,40 @@ r.check("Offline acceptance waits for reconnect", downloads == 0 and prefs.offli
 online = true
 upgrade:resumeEditionDownload()
 upgrade:resumeEditionDownload()
-r.check("Download skips duplicate links and cached editions", saved and downloads == 1)
+r.check("Download skips duplicate links and cached editions", saved and downloads == 2)
 prompt, prefs = nil, {}
 upgrade:offerOfflineEditions()
 r.check("New installations skip the upgrade notice", not prompt)
+
+-- A partly cached library can have gaps anywhere, even on repeated runs.
+prefs = { books = {}, user_id = 42 }
+for id = 1, 263 do prefs.books[id] = { book_id = id, title = "Title " .. id, file_language = "en" } end
+upgrade.dialog_manager.read_store.get = function(_, _, id)
+  if id % 32 ~= 0 then return { editions = { edition } } end
+end
+local summary
+notices.report = function(text) summary = text end
+upgrade.runScan = function(_, scan, opts)
+  while not opts.done(scan) do
+    opts.step(scan)
+    if scan.refresh_progress then assert(opts.fraction(scan) == 255 / 263) end
+  end
+  opts.on_finish(scan)
+end
+Api.findEditionBatch = function(_, ids)
+  assert(#ids == 8)
+  for _, id in ipairs(ids) do assert(id % 32 == 0) end
+  return {}
+end
+upgrade:downloadEditions()
+r.check("255/263 reports missing matches by title without suggesting endless retries",
+  summary:find("no matching editions") and summary:find("Title 256") and not summary:find("retry"))
+Api.findEditionBatch = function() return nil, { status = 429 } end
+upgrade:downloadEditions()
+r.check("Rate limits explain why downloads stopped", summary:find("rate limit") and summary:find("retry"))
+Api.findEditionBatch = function() return nil, { status = 503 } end
+upgrade:downloadEditions()
+r.check("Request failures are distinct from missing editions", summary:find("Download failed") and summary:find("retry"))
 
 -- Unlink only forgets the link on this device: a confirm, then a local settings write.
 -- It must work with no connection and must not call the API.

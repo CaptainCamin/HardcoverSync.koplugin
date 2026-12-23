@@ -304,14 +304,63 @@ function HardcoverApi:findBookBySlug(slug, user_id, unique)
   if not books then return nil, err or { completed = false } end
 end
 
+local function sortEditions(rows, preferred)
+  table.sort(rows, function(a, b)
+    if preferred[a.id] ~= preferred[b.id] then return preferred[a.id] == true end
+    local ebook_a, ebook_b = a.reading_format_id == 4, b.reading_format_id == 4
+    if ebook_a ~= ebook_b then return ebook_a end
+    return (a.users_count or 0) > (b.users_count or 0)
+  end)
+end
+
+-- One editions field keeps larger batches compact. Each book keeps its own language filter.
+function HardcoverApi:findEditionBatch(ids, user_id, languages)
+  if #ids == 0 then return {} end
+  local Languages = require("hardcover/lib/edition_languages")
+  local filters = {}
+  for i, id in ipairs(ids) do
+    filters[i] = string.format("{book_id: {_eq: %d}%s}", id, Languages.filter(self, languages and languages[id]))
+  end
+  local query = string.format([[
+    query ($ids: [Int!]!, $userId: Int!) {
+      user_books(where: {book_id: {_in: $ids}, user_id: {_eq: $userId}}) { edition_id }
+      editions(where: {_or: [%s]}, order_by: {users_count: desc_nulls_last}) {
+        id book_id title pages edition_format reading_format_id audio_seconds release_date users_count cached_image
+        language { code2 language }
+        publisher { name }
+      }
+    }
+  ]], table.concat(filters, ","))
+  local data, err = self:query(query, { ids = ids, userId = user_id })
+  if not data or type(data.editions) ~= "table" then return nil, err end
+  local preferred, results = {}, {}
+  for _, book in ipairs(data.user_books or {}) do
+    if book.edition_id then preferred[book.edition_id] = true end
+  end
+  for _, row in ipairs(data.editions) do
+    local id = row.book_id
+    results[id] = results[id] or {}
+    table.insert(results[id], row)
+  end
+  for id, rows in pairs(results) do
+    sortEditions(rows, preferred)
+    results[id] = _t.map(rows, function(row)
+      row.book = { book_id = id }
+      return self:normalizedEdition(row)
+    end)
+  end
+  return results
+end
+
 -- `include_audio` lets the read editor list audiobook editions too; the link picker keeps them
 -- out, as it always has.
-function HardcoverApi:findEditions(book_id, user_id, include_audio)
+function HardcoverApi:findEditions(book_id, user_id, include_audio, languages)
   local audio_filter = include_audio and "" or
     ", _or: [{reading_format_id: { _is_null: true }}, {reading_format_id: { _neq: 2 }} ]"
+  local language_filter = require("hardcover/lib/edition_languages").filter(self, languages)
   local edition_search = [[
     query ($id: Int!, $userId: Int!) {
-      editions(where: { book_id: { _eq: $id }]] .. audio_filter .. [[},
+      editions(where: { book_id: { _eq: $id }]] .. audio_filter .. language_filter .. [[},
       order_by: { users_count: desc_nulls_last }) {
         ...EditionParts
       }
@@ -346,23 +395,7 @@ function HardcoverApi:findEditions(book_id, user_id, include_audio)
       read_index[read.edition_id] = true
     end
 
-    table.sort(edition_list, function(a, b)
-      -- sort by user reads
-      local read_a = read_index[a.id]
-      local read_b = read_index[b.id]
-
-      if read_a ~= read_b then
-        return read_a == true
-      end
-
-      if a.reading_format_id ~= b.reading_format_id then
-        return a.reading_format_id == 4
-      end
-
-      if a.users_count ~= b.users_count then
-        return a.users_count > b.users_count
-      end
-    end)
+    sortEditions(edition_list, read_index)
   end
 
   return _t.map(edition_list, function(edition)

@@ -74,6 +74,16 @@ check("downloading editions does not invent an empty reading history", function(
   assert(saved.reads == nil and saved.checked_at == nil and saved.editions[1].edition_id == 7)
 end)
 
+check("a second translation needs its own editions after a read refresh", function()
+  local languages = require("hardcover/lib/edition_languages")
+  local reads = store()
+  reads:putEditions(1, 10, { { edition_id = 7 } }, { it = true })
+  reads:put(1, 10, { read(1) })
+  local saved = reads:get(1, 10)
+  assert(languages.covers(saved, { it = true }))
+  assert(not languages.covers(saved, { it = true, en = true }))
+end)
+
 check("editions are kept with the reads, and a reads-only save keeps them", function()
   local reads = store()
   local editions = { { edition_id = 7, pages = 304, edition_format = "Paperback" },
