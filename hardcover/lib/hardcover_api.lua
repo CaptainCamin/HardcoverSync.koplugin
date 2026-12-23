@@ -313,39 +313,41 @@ local function sortEditions(rows, preferred)
   end)
 end
 
--- Separate aliases keep each book's results independent. Fetch only the fields
--- used by offline pickers, including the account's preferred editions.
+-- One editions field keeps larger batches compact. Each book keeps its own language filter.
 function HardcoverApi:findEditionBatch(ids, user_id, languages)
+  if #ids == 0 then return {} end
   local Languages = require("hardcover/lib/edition_languages")
-  local fields = {}
+  local filters = {}
   for i, id in ipairs(ids) do
-    fields[i] = string.format([[
-      book%d: editions(where: {book_id: {_eq: %d}%s}, order_by: {users_count: desc_nulls_last}) {
+    filters[i] = string.format("{book_id: {_eq: %d}%s}", id, Languages.filter(self, languages and languages[id]))
+  end
+  local query = string.format([[
+    query ($ids: [Int!]!, $userId: Int!) {
+      user_books(where: {book_id: {_in: $ids}, user_id: {_eq: $userId}}) { edition_id }
+      editions(where: {_or: [%s]}, order_by: {users_count: desc_nulls_last}) {
         id book_id title pages edition_format reading_format_id audio_seconds release_date users_count cached_image
         language { code2 language }
         publisher { name }
       }
-    ]], i, id, Languages.filter(self, languages and languages[id]))
-  end
-  local query = [[
-    query ($ids: [Int!]!, $userId: Int!) {
-      user_books(where: {book_id: {_in: $ids}, user_id: {_eq: $userId}}) { edition_id }
-  ]] .. table.concat(fields) .. "}"
+    }
+  ]], table.concat(filters, ","))
   local data, err = self:query(query, { ids = ids, userId = user_id })
   if not data then return nil, err end
   local preferred, results = {}, {}
   for _, book in ipairs(data.user_books or {}) do
     if book.edition_id then preferred[book.edition_id] = true end
   end
-  for i, id in ipairs(ids) do
-    local rows = data["book" .. i]
-    if type(rows) == "table" then
-      sortEditions(rows, preferred)
-      results[id] = _t.map(rows, function(row)
-        row.book = { book_id = row.book_id }
-        return self:normalizedEdition(row)
-      end)
-    end
+  for _, row in ipairs(data.editions or {}) do
+    local id = row.book_id
+    results[id] = results[id] or {}
+    table.insert(results[id], row)
+  end
+  for id, rows in pairs(results) do
+    sortEditions(rows, preferred)
+    results[id] = _t.map(rows, function(row)
+      row.book = { book_id = id }
+      return self:normalizedEdition(row)
+    end)
   end
   return results
 end

@@ -1077,7 +1077,7 @@ function HardcoverMenu:downloadEditions()
       local batch, languages = {}, {}
       -- Bound local cache reads too, so Stop stays responsive on large libraries.
       local last = math.min(scan.index + 25, #ids)
-      while scan.index < last and #batch < 5 do
+      while scan.index < last and #batch < 20 do
         scan.index = scan.index + 1
         local id = ids[scan.index]
         local cached = store:get(user_id, id)

@@ -186,7 +186,7 @@ local upgrade = newMenu()
 local prefs = { books = { a = { book_id = 7, file_language = "en-US" }, b = { book_id = "7", file_language = "it", edition_language = "en" }, c = { book_id = 8 } }, user_id = 42 }
 upgrade.settings.readSetting = function(_, key) return prefs[key] end
 upgrade.settings.updateSetting = function(_, key, value) prefs[key] = value end
-for id = 9, 14 do prefs.books[id] = { book_id = id } end
+for id = 9, 28 do prefs.books[id] = { book_id = id } end
 local prompt, downloads, saved
 downloads = 0
 notices.confirm = function(opts) assert(not prompt); prompt = opts end
@@ -203,7 +203,7 @@ upgrade.dialog_manager = { read_store = {
 } }
 Api.findEditionBatch = function(_, ids, user, languages)
   if languages[7] then assert(languages[7].en and languages[7].it) end
-  assert(#ids <= 5 and user == 42)
+  assert(#ids == (downloads == 0 and 20 or 1) and user == 42)
   downloads = downloads + 1
   local results = {}
   for _, id in ipairs(ids) do results[id] = { { book_id = id } } end
@@ -211,7 +211,7 @@ Api.findEditionBatch = function(_, ids, user, languages)
 end
 upgrade.runScan = function(_, scan, opts)
   while not opts.done(scan) do opts.step(scan) end
-  assert(scan.saved == 8)
+  assert(scan.saved == 22)
 end
 upgrade:offerOfflineEditions()
 upgrade:offerOfflineEditions()
