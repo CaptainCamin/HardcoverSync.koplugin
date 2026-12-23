@@ -445,14 +445,14 @@ check("offline edition batches keep preferred editions first and books separate"
     if query:find("languages {") then
       return { languages = { { id = 1, code2 = "en" }, { id = 9, code2 = "it" } } }
     end
-    assert(args.userId == 42 and #args.ids == 3 and not query:find("cached_image"))
+    assert(args.userId == 42 and #args.ids == 3 and query:find("cached_image"))
     assert(query:find("book1: editions(where: {book_id: {_eq: 7}, language_id: {_in: [1,9]}", 1, true))
     assert(query:find("book3: editions(where: {book_id: {_eq: 9}}", 1, true))
     assert(query:find("book1: editions") and query:find("book3: editions"))
     return {
       user_books = { { edition_id = 22 }, {} },
       book1 = { { id = 11, book_id = 7, reading_format_id = 4, users_count = 100 },
-        { id = 22, book_id = 7, pages = 300, users_count = 1 } },
+        { id = 22, book_id = 7, pages = 300, users_count = 1, cached_image = { url = "cover.jpg" } } },
       book3 = { { id = 33, book_id = 9, reading_format_id = 2, audio_seconds = 1200 } },
     }
   end
@@ -460,6 +460,7 @@ check("offline edition batches keep preferred editions first and books separate"
   Api.query = original
   assert(calls == 2 and result[8] == nil)
   assert(result[7][1].edition_id == 22 and result[7][1].pages == 300)
+  assert(result[7][1].cached_image.url == "cover.jpg")
   assert(result[9][1].book_id == 9 and result[9][1].audio_seconds == 1200)
 end)
 

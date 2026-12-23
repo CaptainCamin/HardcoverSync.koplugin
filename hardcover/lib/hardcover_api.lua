@@ -321,7 +321,7 @@ function HardcoverApi:findEditionBatch(ids, user_id, languages)
   for i, id in ipairs(ids) do
     fields[i] = string.format([[
       book%d: editions(where: {book_id: {_eq: %d}%s}, order_by: {users_count: desc_nulls_last}) {
-        id book_id title pages edition_format reading_format_id audio_seconds release_date users_count
+        id book_id title pages edition_format reading_format_id audio_seconds release_date users_count cached_image
         language { code2 language }
         publisher { name }
       }
