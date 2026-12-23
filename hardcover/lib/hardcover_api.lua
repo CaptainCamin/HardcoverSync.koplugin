@@ -315,16 +315,17 @@ end
 
 -- Separate aliases keep each book's results independent. Fetch only the fields
 -- used by offline pickers, including the account's preferred editions.
-function HardcoverApi:findEditionBatch(ids, user_id)
+function HardcoverApi:findEditionBatch(ids, user_id, languages)
+  local Languages = require("hardcover/lib/edition_languages")
   local fields = {}
   for i, id in ipairs(ids) do
     fields[i] = string.format([[
-      book%d: editions(where: {book_id: {_eq: %d}}, order_by: {users_count: desc_nulls_last}) {
+      book%d: editions(where: {book_id: {_eq: %d}%s}, order_by: {users_count: desc_nulls_last}) {
         id book_id title pages edition_format reading_format_id audio_seconds release_date users_count
         language { code2 language }
         publisher { name }
       }
-    ]], i, id)
+    ]], i, id, Languages.filter(self, languages and languages[id]))
   end
   local query = [[
     query ($ids: [Int!]!, $userId: Int!) {
@@ -351,12 +352,13 @@ end
 
 -- `include_audio` lets the read editor list audiobook editions too; the link picker keeps them
 -- out, as it always has.
-function HardcoverApi:findEditions(book_id, user_id, include_audio)
+function HardcoverApi:findEditions(book_id, user_id, include_audio, languages)
   local audio_filter = include_audio and "" or
     ", _or: [{reading_format_id: { _is_null: true }}, {reading_format_id: { _neq: 2 }} ]"
+  local language_filter = require("hardcover/lib/edition_languages").filter(self, languages)
   local edition_search = [[
     query ($id: Int!, $userId: Int!) {
-      editions(where: { book_id: { _eq: $id }]] .. audio_filter .. [[},
+      editions(where: { book_id: { _eq: $id }]] .. audio_filter .. language_filter .. [[},
       order_by: { users_count: desc_nulls_last }) {
         ...EditionParts
       }

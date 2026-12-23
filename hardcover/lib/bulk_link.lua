@@ -136,7 +136,7 @@ function BulkLink.metadataFromOpf(opf)
   end
   local title, author = first("title"), first("creator")
   if not title and not author then return nil end
-  return { title = title, author = author }
+  return { title = title, author = author, language = first("language") }
 end
 
 function BulkLink.readEpubMetadata(filepath, popen)

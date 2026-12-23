@@ -323,12 +323,22 @@ function Cache:cacheUserBook()
     local saved = self.read_store:get(user_id, book_id)
     local reads = status and status.user_book_reads or {}
     self.read_store:put(user_id, book_id, reads)
-    if not (saved and saved.editions and #saved.editions > 0) then
-      Api:findEditionsAsync(book_id, user_id, true, function(rows)
-        if rows and #rows > 0 and User.settings and User.settings:readSetting(SETTING.USER_ID) == user_id then
-          self.read_store:putEditions(user_id, book_id, rows)
+    if not (saved and saved.editions and #saved.editions > 0) or saved.edition_languages then
+      local Languages = require("hardcover/lib/edition_languages")
+      local codes = {}
+      for path, link in pairs(self.settings:readSetting(SETTING.BOOKS) or {}) do
+        if type(link) == "table" and tonumber(link.book_id) == tonumber(book_id) then
+          local language = Languages.file(path, link, self.settings.ui)
+          if language then codes[language] = true end
         end
-      end)
+      end
+      if not Languages.covers(saved, codes) then
+        Api:findEditionsAsync(book_id, user_id, true, codes, function(rows)
+          if rows and #rows > 0 and User.settings and User.settings:readSetting(SETTING.USER_ID) == user_id then
+            self.read_store:putEditions(user_id, book_id, rows, codes)
+          end
+        end)
+      end
     end
   end
   if status and status.id then

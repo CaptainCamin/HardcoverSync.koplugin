@@ -108,7 +108,13 @@ function Hardcover:linkBook(book)
     end
   end
 
+  local props = self.ui.doc_props or {}
+  local language = book.language or (book.book and book.book.language)
+  if not props.language then delete[#delete + 1] = "file_language" end
+  if not (type(language) == "table" and language.code2) then delete[#delete + 1] = "edition_language" end
   local new_settings = {
+    file_language = props.language,
+    edition_language = type(language) == "table" and language.code2 or nil,
     book_id = book.book_id,
     edition_id = book.edition_id,
     edition_format = Book:editionFormatName(book.edition_format, book.reading_format_id),

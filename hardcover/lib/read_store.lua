@@ -37,19 +37,22 @@ end
 -- kept so a read's edition can be changed offline. Omitting it keeps the editions already saved.
 function ReadStore:put(user_id, book_id, reads, editions)
   if not self.db or type(reads) ~= "table" then return false end
+  local languages
   if editions == nil then
     local saved = self:get(user_id, book_id)
     editions = saved and saved.editions
+    languages = saved and saved.edition_languages
   end
-  local text = Codec.encode({ reads = reads, checked_at = self.now(), editions = editions })
+  local text = Codec.encode({ reads = reads, checked_at = self.now(), editions = editions, edition_languages = languages })
   return text and self.db:putBlob(key(user_id, book_id), text) or false
 end
 
 -- The edition picker's rows changed. The reads and their checked time stay as they were.
-function ReadStore:putEditions(user_id, book_id, editions)
+function ReadStore:putEditions(user_id, book_id, editions, languages)
   if not self.db or type(editions) ~= "table" then return false end
   local saved = self:get(user_id, book_id) or {}
   saved.editions = editions
+  saved.edition_languages = languages and next(languages) and languages or nil
   local text = Codec.encode(saved)
   return text and self.db:putBlob(key(user_id, book_id), text) or false
 end

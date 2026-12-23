@@ -1052,12 +1052,17 @@ function HardcoverMenu:downloadEditions()
   if self.settings:readSetting(SETTING.EDITIONS_PENDING) then
     self.settings:updateSetting(SETTING.EDITIONS_PENDING, false)
   end
-  local ids, seen = {}, {}
-  for _, link in pairs(self.settings:readSetting(SETTING.BOOKS) or {}) do
+  local Languages = require("hardcover/lib/edition_languages")
+  local ids, files = {}, {}
+  local links = self.settings:readSetting(SETTING.BOOKS) or {}
+  for file, link in pairs(links) do
     local id = type(link) == "table" and tonumber(link.book_id)
-    if id and not seen[id] then
-      seen[id] = true
-      ids[#ids + 1] = id
+    if id then
+      if not files[id] then
+        files[id] = {}
+        ids[#ids + 1] = id
+      end
+      table.insert(files[id], file)
     end
   end
   if #ids == 0 then return StatusDialogs.info(_("No linked books.")) end
@@ -1069,21 +1074,29 @@ function HardcoverMenu:downloadEditions()
     rate = 2, -- one request per batch, leaving room for other sync work
     done = function(scan) return scan.cancelled or scan.index >= #ids or not active() end,
     step = function(scan)
-      local batch = {}
+      local batch, languages = {}, {}
       -- Bound local cache reads too, so Stop stays responsive on large libraries.
       local last = math.min(scan.index + 25, #ids)
       while scan.index < last and #batch < 5 do
         scan.index = scan.index + 1
         local id = ids[scan.index]
         local cached = store:get(user_id, id)
-        if cached and cached.editions and #cached.editions > 0 then
+        local codes = {}
+        if not cached or not cached.editions or #cached.editions == 0 or cached.edition_languages then
+          for _, file in ipairs(files[id]) do
+            local language = Languages.file(file, links[file], self.ui)
+            if language then codes[language] = true end
+          end
+        end
+        if Languages.covers(cached, codes) then
           scan.saved = scan.saved + 1
         else
           batch[#batch + 1] = id
+          languages[id] = codes
         end
       end
       if #batch == 0 then return false end
-      local ok, results, err = pcall(Api.findEditionBatch, Api, batch, user_id)
+      local ok, results, err = pcall(Api.findEditionBatch, Api, batch, user_id, languages)
       if not ok or not results then
         if type(err) == "table" and err.status == 429 then scan.cancelled = true end
         return true
@@ -1091,7 +1104,7 @@ function HardcoverMenu:downloadEditions()
       if scan.cancelled or not active() then return true end
       for _, id in ipairs(batch) do
         local rows = results[id]
-        if rows and #rows > 0 and store:putEditions(user_id, id, rows) then
+        if rows and #rows > 0 and store:putEditions(user_id, id, rows, languages[id]) then
           scan.saved = scan.saved + 1
         end
       end

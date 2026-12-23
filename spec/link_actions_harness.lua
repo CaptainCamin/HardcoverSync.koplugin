@@ -183,7 +183,7 @@ r.check("The primary choice uses Hardcover's edition", picked == true)
 Background.run = original_run
 
 local upgrade = newMenu()
-local prefs = { books = { a = { book_id = 7 }, b = { book_id = "7" }, c = { book_id = 8 } }, user_id = 42 }
+local prefs = { books = { a = { book_id = 7, file_language = "en-US" }, b = { book_id = "7", file_language = "it", edition_language = "en" }, c = { book_id = 8 } }, user_id = 42 }
 upgrade.settings.readSetting = function(_, key) return prefs[key] end
 upgrade.settings.updateSetting = function(_, key, value) prefs[key] = value end
 for id = 9, 14 do prefs.books[id] = { book_id = id } end
@@ -201,7 +201,8 @@ upgrade.dialog_manager = { read_store = {
     return true
   end,
 } }
-Api.findEditionBatch = function(_, ids, user)
+Api.findEditionBatch = function(_, ids, user, languages)
+  if languages[7] then assert(languages[7].en and languages[7].it) end
   assert(#ids <= 5 and user == 42)
   downloads = downloads + 1
   local results = {}
