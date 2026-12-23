@@ -74,6 +74,7 @@ return {
     end
     -- guesses: the exact titles are asked for at once, and what that does not settle is searched for
     local title_requests, searches = {}, {}
+    fixtures.seed_cover(fixtures.cover_url(900), 2)
     local guessable = { book_id = 900, title = "Guessable Book", contributions = { { author = { name = "Ann Author" } } } }
     Api.findBooksByTitles = function(_, titles)
       title_requests[#title_requests + 1] = #titles
@@ -93,6 +94,8 @@ return {
       for _, item in ipairs(items) do
         out[#out + 1] = { book_id = item.book_id, edition_id = item.edition_id, detail = { book = {
           book_id = item.book_id, title = "Hardcover Book", description = "About it", editions_count = 12,
+          contributions = { { author = { name = "Ann M. Author" } } },
+          cached_image = { url = fixtures.cover_url(900) },
           release_year = 2001 } } }
       end
       return out
@@ -196,12 +199,24 @@ return {
     assert(settings:readBookSetting(files[3], "book_id") == nil, "a book with no match was linked")
     assert(#detail_requests == 2 and detail_requests[2] == 1, "the guess's details: " .. table.concat(detail_requests, ","))
 
-    -- ...and checked: "Right" keeps the link and drops the mark
+    -- ...and checked: "Keep link" keeps the link and drops the mark
+    local DocSettings = require("docsettings")
+    local original = DocSettings.findCustomCoverFile
+    DocSettings.findCustomCoverFile = function(_, file)
+      if file == files[4] then return package.searchpath("fixtures", package.path):gsub("fixtures.lua$", "fixtures/cover.png") end
+    end
     tapButton("Check them")
+    DocSettings.findCustomCoverFile = original
+    emu:pump()
     emu:screenNodes()
-    emu:expectText("Guessed to be \"Guessable Book\"")
+    emu:expectText("On device")
+    emu:expectText("Hardcover")
+    emu:expectText("Guessable Book")
+    emu:expectText("Ann Author")
+    emu:expectText("Ann M. Author")
+    emu:expectText("File: Guessable Book.epub")
     emu:shot("link_all_review")
-    tapButton("Right, keep the link")
+    tapButton("Keep link")
     emu:pump()
     assert(settings:readBookSetting(files[4], "book_id") == 900 and settings:readBookSetting(files[4], "guessed_book_id") == nil,
       "keeping the guess did not drop the mark")

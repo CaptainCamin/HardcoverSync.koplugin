@@ -451,6 +451,11 @@ end
 local function link(scan, file, book)
   local config = BulkLink.linkConfig(book)
   config.guessed_book_id = book.book_id
+  -- Keep the search result even when the subsequent details download fails.
+  config.guess_preview = {
+    authors = table.concat(authorNames(book), ", "),
+    url = type(book.cached_image) == "table" and book.cached_image.url or nil,
+  }
   if pcall(scan.deps.store, file, config) then
     scan.unflushed = scan.unflushed + 1
     scan.linked[#scan.linked + 1] = { name = nameOf(file), matched = book.title,
@@ -552,7 +557,8 @@ function BulkLink.guessedBooks(books)
   for file, setting in pairs(books or {}) do
     if type(setting) == "table" and setting.guessed_book_id ~= nil
       and setting.guessed_book_id == setting.book_id then
-      out[#out + 1] = { file = file, name = nameOf(file), title = setting.title, book_id = setting.book_id }
+      out[#out + 1] = { file = file, name = nameOf(file), title = setting.title, book_id = setting.book_id,
+        edition_id = setting.edition_id, preview = setting.guess_preview }
     end
   end
   table.sort(out, function(a, b)
@@ -565,11 +571,11 @@ end
 -- Settings changes for the two answers to a guess: it was right (keep the link, drop the mark),
 -- or wrong (forget the link).
 function BulkLink.confirmGuessConfig()
-  return { _delete = { "guessed_book_id" } }
+  return { _delete = { "guessed_book_id", "guess_preview" } }
 end
 
 function BulkLink.undoGuessConfig()
-  return { _delete = { "book_id", "edition_id", "edition_format", "pages", "title", "guessed_book_id" } }
+  return { _delete = { "book_id", "edition_id", "edition_format", "pages", "title", "guessed_book_id", "guess_preview" } }
 end
 
 -- The words for the end of a guess scan.

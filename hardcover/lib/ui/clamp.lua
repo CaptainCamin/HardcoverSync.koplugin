@@ -8,12 +8,12 @@ local TextBoxWidget = require("ui/widget/textboxwidget")
 
 local Clamp = {}
 
--- opts { text, face, width, lines, fgcolor, bold }. Returns the widget and `cut` (true when the text
+-- opts { text, face, width, lines, fgcolor, bold, alignment }. Returns the widget and `cut` (true when the text
 -- is longer than `lines`, so a Read more is owed).
 function Clamp.text(opts)
   local full = TextBoxWidget:new {
     text = opts.text, face = opts.face, width = opts.width, bold = opts.bold,
-    alignment = "left", fgcolor = opts.fgcolor,
+    alignment = opts.alignment or "left", fgcolor = opts.fgcolor,
   }
   local count = #(full.vertical_string_list or {})
   local line_h = full.line_height_px or opts.face.size
@@ -21,7 +21,7 @@ function Clamp.text(opts)
   full:free()
   return TextBoxWidget:new {
     text = opts.text, face = opts.face, width = opts.width, bold = opts.bold,
-    alignment = "left", fgcolor = opts.fgcolor,
+    alignment = opts.alignment or "left", fgcolor = opts.fgcolor,
     height = opts.lines * line_h, height_adjust = true, height_overflow_show_ellipsis = true,
   }, true
 end

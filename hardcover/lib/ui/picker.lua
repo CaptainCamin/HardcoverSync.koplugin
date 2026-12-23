@@ -30,9 +30,15 @@ local Picker = Overlay:extend { name = "hardcover_picker" }
 -- (when it is dismissed by the X, a tap outside it or Back; a row's own callback closes it itself).
 function Picker.new(opts)
   local self = Overlay.new(Picker, { anchor = "bottom", on_dismiss = opts.close_callback, [1] = VerticalGroup:new {} })
+  self.preview = opts.preview
   self.title, self.rows, self.page = opts.title, opts.rows or {}, 1
   self:rebuild()
   return self
+end
+
+function Picker:onCloseWidget()
+  if self.release_preview then self.release_preview() end
+  Overlay.onCloseWidget(self)
 end
 
 function Picker:build()
@@ -66,6 +72,15 @@ function Picker:build()
       label = primary.text, w = inner_w, primary = true, callback = primary.callback } }
   end
   foot[#foot + 1] = Theme.span(Theme.px(18))
+
+  -- Optional preview above the choices, leaving space for the actions.
+  if self.preview then
+    if self.release_preview then self.release_preview() end
+    local available = sh - head:getSize().h - foot:getSize().h - #plain * row_h
+    local widget, release = self.preview(self, inner_w, available)
+    self.release_preview = release
+    head = VerticalGroup:new { align = "left", head, HorizontalGroup:new { Theme.hspan(side), widget } }
+  end
 
   -- how many rows fit: about two thirds of the screen for the whole sheet
   local room = math.floor(sh * 0.7) - head:getSize().h - foot:getSize().h
